@@ -13,14 +13,14 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: null,
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'منصة الشيخ عمارة السعدني رحمه الله',
           short_name: 'الشيخ عمارة السعدني',
           description: 'منصة إدارة حلقات تحفيظ القرآن الكريم والحضور والنقاط والدعم الداخلي',
-          theme_color: '#065F46',
-          background_color: '#F7F8F6',
+          theme_color: '#00A8E8',
+          background_color: '#F6FBFE',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -53,7 +53,6 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           navigateFallback: undefined,
           globPatterns: [
-            'icon.svg',
             'apple-touch-icon.png',
             'pwa-*.png',
             'assets/aistudio/image_6d330e7c.png',
