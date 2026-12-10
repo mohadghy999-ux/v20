@@ -1,0 +1,1758 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Bot,
+  Camera,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ImagePlus,
+  Loader2,
+  Mic,
+  Pause,
+  Play,
+  Send,
+  Sparkles,
+  Square,
+  SwitchCamera,
+  Volume2,
+  VolumeX,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api';
+
+interface ExecutedAction {
+  tool: string;
+  label: string;
+  ok: boolean;
+  summary: string;
+}
+
+interface PendingImageAttachment {
+  base64: string;
+  mimeType: string;
+  previewDataUrl: string;
+  name?: string;
+}
+
+interface QuranRecitationTrack {
+  surahNumber: number;
+  surahName: string;
+  ayahNumber: number;
+  reciterId?: string;
+  reciterName?: string;
+  audioUrl: string;
+  startTimeMs?: number | null;
+  endTimeMs?: number | null;
+  ayahText: string | null;
+}
+
+type RecitationPauseMode = 'none' | 'fixed' | 'auto_ayah';
+
+interface QuranRecitationPayload {
+  reciterId?: string;
+  reciterName: string;
+  isMultiReciter?: boolean;
+  isRandomSelection?: boolean;
+  surahNumber: number;
+  surahName: string;
+  fromAyah: number;
+  toAyah: number;
+  pauseMode?: RecitationPauseMode;
+  pauseSeconds?: number | null;
+  tracks: QuranRecitationTrack[];
+}
+
+interface ChatItem {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  viaVoice?: boolean;
+  imageDataUrl?: string | null;
+  failed?: boolean;
+  actions?: ExecutedAction[];
+  recitation?: QuranRecitationPayload | null;
+  audioBase64?: string | null;
+  createdAt: string;
+}
+
+interface AIVoiceAssistantProps {
+  isSheikh: boolean;
+  isTeam: boolean;
+  aiEnabled: boolean;
+  onActionsExecuted?: () => Promise<void> | void;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const idx = dataUrl.indexOf(',');
+      resolve(idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl);
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة التسجيل الصوتي.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function compressImageDataUrl(dataUrl: string, name?: string): Promise<PendingImageAttachment> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1280;
+      let width = img.naturalWidth || img.width;
+      let height = img.naturalHeight || img.height;
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, width);
+      canvas.height = Math.max(1, height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('تعذر تجهيز الصورة للمعالجة.'));
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+      const commaIdx = compressedUrl.indexOf(',');
+      const base64 = commaIdx >= 0 ? compressedUrl.slice(commaIdx + 1) : compressedUrl;
+      resolve({
+        base64,
+        mimeType: 'image/jpeg',
+        previewDataUrl: compressedUrl,
+        name,
+      });
+    };
+    img.onerror = () => reject(new Error('تعذر قراءة الصورة المختارة.'));
+    img.src = dataUrl;
+  });
+}
+
+function readFileAsCompressedImage(file: File): Promise<PendingImageAttachment> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('يرجى اختيار ملف صورة صالح فقط.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      try {
+        const rawUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!rawUrl) throw new Error('تعذر قراءة الصورة.');
+        const compressed = await compressImageDataUrl(rawUrl, file.name);
+        resolve(compressed);
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('تعذر تجهيز الصورة.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
+  isSheikh,
+  isTeam,
+  aiEnabled,
+  onActionsExecuted,
+}) => {
+  const [messages, setMessages] = useState<ChatItem[]>([
+    {
+      id: 'welcome',
+      role: 'assistant',
+      text: isSheikh
+        ? 'أهلاً بكم فضيلة الشيخ! أنا المساعد الذكي الشامل (مثل ChatGPT في جميع الأسئلة العلمية والبرمجية والعامة) والمنفذ المباشر لأوامر المنصة، مع مكتبة تضم أكثر من 125 قارئاً من العالم وإمكانية قراءة كل آية بصوت شيخ أو تلاوة عشوائية على ذوقي.'
+        : 'أهلاً بك! أنا المساعد الذكي الشامل: اسألني في أي مجال كـ ChatGPT تماماً (علوم، برمجة، دراسة، ثقافة، وتفسير)، أو اطلب تلاوة أي سورة بأي قارئ في العالم، أو كل آية بصوت شيخ مختلف، أو قل لي «اقرأ لي حاجة على ذوقك»!',
+      createdAt: new Date().toISOString(),
+    },
+  ]);
+  const [prompt, setPrompt] = useState('');
+  const [pendingImage, setPendingImage] = useState<PendingImageAttachment | null>(null);
+  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  // Live Camera Modal State
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraFacingMode, setCameraFacingMode] = useState<'environment' | 'user'>('environment');
+  const [cameraStarting, setCameraStarting] = useState(false);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImageRef = useRef<PendingImageAttachment | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+  const cancelRecordRef = useRef(false);
+  const timerRef = useRef<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    pendingImageRef.current = pendingImage;
+  }, [pendingImage]);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, sending]);
+
+  const stopCameraStream = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  };
+
+  interface DecodedClip {
+    buffer: AudioBuffer;
+    trimStartSec: number;
+    trimEndSec: number;
+  }
+
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const decodedClipCacheRef = useRef<Map<string, Promise<DecodedClip | null>>>(new Map());
+  const activeWebSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const webScheduleTimerRef = useRef<number | null>(null);
+  const currentWebPlayRef = useRef<{
+    msgId: string;
+    recitation: QuranRecitationPayload;
+    trackIdx: number;
+    startedAtCtxTime: number;
+    baseOffsetSec: number;
+    pausedOffsetSec?: number;
+  } | null>(null);
+
+  const recitationAudioRef = useRef<HTMLAudioElement | null>(null);
+  const preloadedAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const preloadedMsgIdRef = useRef<string | null>(null);
+  const segmentMonitorTimerRef = useRef<number | null>(null);
+  const playbackTokenRef = useRef(0);
+  const activeTimedRangeRef = useRef<{
+    msgId: string;
+    recitation: QuranRecitationPayload;
+    startIdx: number;
+    endIdx: number;
+    endSec: number;
+  } | null>(null);
+  const [activeRecitation, setActiveRecitation] = useState<{
+    msgId: string;
+    trackIndex: number;
+    isPlaying: boolean;
+  } | null>(null);
+
+  const getAudioContext = (): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    if (!audioCtxRef.current) {
+      const Ctor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) return null;
+      audioCtxRef.current = new Ctor();
+    }
+    if (audioCtxRef.current.state === 'suspended') {
+      void audioCtxRef.current.resume().catch(() => undefined);
+    }
+    return audioCtxRef.current;
+  };
+
+  const trimSilenceBounds = (buffer: AudioBuffer): DecodedClip => {
+    const sr = buffer.sampleRate || 44100;
+    const data = buffer.getChannelData(0);
+    const len = data.length;
+    const threshold = 0.008; // ~ -42dB silence threshold
+    let firstIdx = 0;
+    let lastIdx = len - 1;
+
+    for (let i = 0; i < len; i += 32) {
+      if (Math.abs(data[i]) > threshold) {
+        firstIdx = Math.max(0, i - 32);
+        break;
+      }
+    }
+    for (let i = len - 1; i >= firstIdx; i -= 32) {
+      if (Math.abs(data[i]) > threshold) {
+        lastIdx = Math.min(len - 1, i + 32);
+        break;
+      }
+    }
+
+    const trimStartSec = Math.max(0, firstIdx / sr - 0.012);
+    const trimEndSec = Math.min(buffer.duration, (lastIdx + 1) / sr + 0.018);
+    if (trimEndSec - trimStartSec < 0.18) {
+      return { buffer, trimStartSec: 0, trimEndSec: buffer.duration };
+    }
+    return { buffer, trimStartSec, trimEndSec };
+  };
+
+  const canUseWebAudioForTrack = (track: QuranRecitationTrack): boolean => {
+    const isTimed =
+      typeof track.startTimeMs === 'number' &&
+      typeof track.endTimeMs === 'number' &&
+      track.endTimeMs > track.startTimeMs;
+    if (isTimed) return false;
+    if (track.audioUrl.includes('cdn.islamic.network')) return false;
+    return true;
+  };
+
+  const fetchAndDecodeClip = (track: QuranRecitationTrack): Promise<DecodedClip | null> => {
+    if (!canUseWebAudioForTrack(track)) return Promise.resolve(null);
+    const cached = decodedClipCacheRef.current.get(track.audioUrl);
+    if (cached) return cached;
+
+    const ctx = getAudioContext();
+    if (!ctx) return Promise.resolve(null);
+
+    const promise = (async (): Promise<DecodedClip | null> => {
+      try {
+        const res = await fetch(track.audioUrl, { mode: 'cors' });
+        if (!res.ok) return null;
+        const ab = await res.arrayBuffer();
+        const audioBuffer = await ctx.decodeAudioData(ab);
+        return trimSilenceBounds(audioBuffer);
+      } catch {
+        return null;
+      }
+    })();
+
+    if (decodedClipCacheRef.current.size >= 45) {
+      const oldestKey = decodedClipCacheRef.current.keys().next().value;
+      if (oldestKey) decodedClipCacheRef.current.delete(oldestKey);
+    }
+    decodedClipCacheRef.current.set(track.audioUrl, promise);
+    return promise;
+  };
+
+  const clearSegmentMonitor = () => {
+    if (segmentMonitorTimerRef.current !== null) {
+      window.clearInterval(segmentMonitorTimerRef.current);
+      segmentMonitorTimerRef.current = null;
+    }
+  };
+
+  const clearWebScheduleTimer = () => {
+    if (webScheduleTimerRef.current !== null) {
+      window.clearTimeout(webScheduleTimerRef.current);
+      webScheduleTimerRef.current = null;
+    }
+  };
+
+  const stopAllWebSources = () => {
+    clearWebScheduleTimer();
+    activeWebSourcesRef.current.forEach((src) => {
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        // ignore if already stopped
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+    activeWebSourcesRef.current.clear();
+  };
+
+  const clearPreloadedAudios = () => {
+    preloadedAudiosRef.current.forEach((el) => {
+      el.onended = null;
+      el.onerror = null;
+      el.pause();
+    });
+    preloadedAudiosRef.current.clear();
+    preloadedMsgIdRef.current = null;
+  };
+
+  const preloadUpcomingTracks = (msgId: string, recitation: QuranRecitationPayload, fromIdx: number) => {
+    if (preloadedMsgIdRef.current !== msgId) {
+      clearPreloadedAudios();
+      preloadedMsgIdRef.current = msgId;
+    }
+    for (let offset = 1; offset <= 4; offset++) {
+      const nextTrack = recitation.tracks[fromIdx + offset];
+      if (!nextTrack) continue;
+      if (canUseWebAudioForTrack(nextTrack)) {
+        void fetchAndDecodeClip(nextTrack);
+        continue;
+      }
+      if (nextTrack.startTimeMs != null && nextTrack.endTimeMs != null) {
+        if (offset <= 2) {
+          const preKey = `${nextTrack.audioUrl}#${nextTrack.startTimeMs}`;
+          if (!preloadedAudiosRef.current.has(preKey)) {
+            const pre = new Audio(nextTrack.audioUrl);
+            pre.preload = 'auto';
+            const targetSec = Math.max(0, nextTrack.startTimeMs / 1000);
+            const seekOnMeta = () => {
+              pre.removeEventListener('loadedmetadata', seekOnMeta);
+              try {
+                pre.currentTime = targetSec;
+              } catch {
+                // ignore
+              }
+            };
+            pre.addEventListener('loadedmetadata', seekOnMeta);
+            pre.load();
+            preloadedAudiosRef.current.set(preKey, pre);
+          }
+        }
+        continue;
+      }
+      if (!preloadedAudiosRef.current.has(nextTrack.audioUrl)) {
+        const pre = new Audio(nextTrack.audioUrl);
+        pre.preload = 'auto';
+        pre.load();
+        preloadedAudiosRef.current.set(nextTrack.audioUrl, pre);
+      }
+    }
+  };
+
+  const stopRecitationPlayback = () => {
+    playbackTokenRef.current += 1;
+    clearSegmentMonitor();
+    stopAllWebSources();
+    currentWebPlayRef.current = null;
+    activeTimedRangeRef.current = null;
+    if (recitationAudioRef.current) {
+      recitationAudioRef.current.onended = null;
+      recitationAudioRef.current.onerror = null;
+      recitationAudioRef.current.pause();
+      recitationAudioRef.current.currentTime = 0;
+      recitationAudioRef.current = null;
+    }
+    clearPreloadedAudios();
+    setActiveRecitation(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      playbackTokenRef.current += 1;
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      if (segmentMonitorTimerRef.current !== null) {
+        window.clearInterval(segmentMonitorTimerRef.current);
+      }
+      stopAllWebSources();
+      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+      stopCameraStream();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      if (recitationAudioRef.current) {
+        recitationAudioRef.current.pause();
+        recitationAudioRef.current = null;
+      }
+      clearPreloadedAudios();
+    };
+  }, []);
+
+  const stopAudioPlayback = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    setPlayingId(null);
+  };
+
+  const attachContinuousTimedMonitor = (
+    audio: HTMLAudioElement,
+    token: number,
+    msgId: string,
+    recitation: QuranRecitationPayload,
+    startIdx: number,
+    endIdx: number,
+    endSec: number
+  ) => {
+    clearSegmentMonitor();
+    activeTimedRangeRef.current = { msgId, recitation, startIdx, endIdx, endSec };
+    let lastShownIdx = startIdx;
+    let finished = false;
+    segmentMonitorTimerRef.current = window.setInterval(() => {
+      if (playbackTokenRef.current !== token || recitationAudioRef.current !== audio || finished) {
+        clearSegmentMonitor();
+        return;
+      }
+      const curMs = audio.currentTime * 1000;
+      // Dynamically update highlighted ayah as single continuous audio crosses ayah boundaries
+      for (let k = startIdx; k <= endIdx; k++) {
+        const tr = recitation.tracks[k];
+        if (tr && typeof tr.startTimeMs === 'number' && curMs >= tr.startTimeMs - 30) {
+          if (k > lastShownIdx) {
+            lastShownIdx = k;
+            setActiveRecitation((prev) =>
+              prev && prev.msgId === msgId ? { ...prev, trackIndex: k, isPlaying: true } : prev
+            );
+          }
+        }
+      }
+      if (!audio.paused && audio.currentTime >= endSec - 0.025) {
+        finished = true;
+        clearSegmentMonitor();
+        activeTimedRangeRef.current = null;
+        audio.pause();
+        if (endIdx + 1 >= recitation.tracks.length) {
+          setActiveRecitation({ msgId, trackIndex: 0, isPlaying: false });
+        } else {
+          playRecitationTrackInternal(msgId, recitation, endIdx + 1, 0, token);
+        }
+      }
+    }, 45);
+  };
+
+  const playHtmlAudioTrack = (
+    msgId: string,
+    recitation: QuranRecitationPayload,
+    trackIdx: number,
+    token: number
+  ) => {
+    const track = recitation.tracks[trackIdx];
+    if (!track || playbackTokenRef.current !== token) return;
+
+    clearSegmentMonitor();
+    activeTimedRangeRef.current = null;
+    if (recitationAudioRef.current) {
+      recitationAudioRef.current.onended = null;
+      recitationAudioRef.current.onerror = null;
+      recitationAudioRef.current.pause();
+      recitationAudioRef.current = null;
+    }
+
+    const isTimed =
+      typeof track.startTimeMs === 'number' &&
+      typeof track.endTimeMs === 'number' &&
+      track.endTimeMs > track.startTimeMs;
+
+    if (isTimed) {
+      // Merge consecutive ayahs sharing the SAME audioUrl into one continuous zero-gap stream
+      let endIdx = trackIdx;
+      while (
+        endIdx + 1 < recitation.tracks.length &&
+        recitation.tracks[endIdx + 1].audioUrl === track.audioUrl &&
+        typeof recitation.tracks[endIdx + 1].startTimeMs === 'number' &&
+        typeof recitation.tracks[endIdx + 1].endTimeMs === 'number'
+      ) {
+        endIdx++;
+      }
+
+      const startSec = Math.max(0, (track.startTimeMs || 0) / 1000);
+      const endSec = (recitation.tracks[endIdx].endTimeMs || track.endTimeMs || 0) / 1000;
+      const preKey = `${track.audioUrl}#${track.startTimeMs}`;
+      const preAudio = preloadedAudiosRef.current.get(preKey);
+      if (preAudio) {
+        preloadedAudiosRef.current.delete(preKey);
+      }
+      const audio = preAudio || new Audio(track.audioUrl);
+      audio.preload = 'auto';
+      recitationAudioRef.current = audio;
+      setActiveRecitation({ msgId, trackIndex: trackIdx, isPlaying: true });
+      preloadUpcomingTracks(msgId, recitation, endIdx);
+
+      audio.onerror = () => {
+        if (playbackTokenRef.current !== token) return;
+        clearSegmentMonitor();
+        setLocalError(
+          `تعذر تحميل صوت ${track.reciterName || reciterFallbackName(recitation)} حالياً، تأكد من اتصال الإنترنت.`
+        );
+        setActiveRecitation((prev) => (prev ? { ...prev, isPlaying: false } : null));
+      };
+
+      const startContinuousTimed = () => {
+        if (playbackTokenRef.current !== token || recitationAudioRef.current !== audio) return;
+        if (Math.abs(audio.currentTime - startSec) > 0.08) {
+          try {
+            audio.currentTime = startSec;
+          } catch {
+            // ignore if seek not ready
+          }
+        }
+        attachContinuousTimedMonitor(audio, token, msgId, recitation, trackIdx, endIdx, endSec);
+        audio.play().catch(() => {
+          if (playbackTokenRef.current === token) {
+            setActiveRecitation({ msgId, trackIndex: trackIdx, isPlaying: false });
+          }
+        });
+      };
+
+      if (audio.readyState >= 1) {
+        startContinuousTimed();
+      } else {
+        const onMeta = () => {
+          audio.removeEventListener('loadedmetadata', onMeta);
+          startContinuousTimed();
+        };
+        audio.addEventListener('loadedmetadata', onMeta);
+        audio.load();
+      }
+      return;
+    }
+
+    const cached = preloadedAudiosRef.current.get(track.audioUrl);
+    const audio = cached || new Audio(track.audioUrl);
+    if (!cached) {
+      audio.preload = 'auto';
+      preloadedAudiosRef.current.set(track.audioUrl, audio);
+    } else {
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+
+    let finished = false;
+    const onDone = () => {
+      if (finished || playbackTokenRef.current !== token) return;
+      finished = true;
+      if (trackIdx + 1 >= recitation.tracks.length) {
+        setActiveRecitation({ msgId, trackIndex: 0, isPlaying: false });
+      } else {
+        playRecitationTrackInternal(msgId, recitation, trackIdx + 1, 0, token);
+      }
+    };
+
+    recitationAudioRef.current = audio;
+    setActiveRecitation({ msgId, trackIndex: trackIdx, isPlaying: true });
+    preloadUpcomingTracks(msgId, recitation, trackIdx);
+    audio.onended = onDone;
+    audio.onerror = () => {
+      if (playbackTokenRef.current !== token) return;
+      setLocalError(
+        `تعذر تحميل صوت ${track.reciterName || reciterFallbackName(recitation)} حالياً، تأكد من اتصال الإنترنت.`
+      );
+      setActiveRecitation((prev) => (prev ? { ...prev, isPlaying: false } : null));
+    };
+    audio.play().catch(() => {
+      if (playbackTokenRef.current === token) {
+        setActiveRecitation({ msgId, trackIndex: trackIdx, isPlaying: false });
+      }
+    });
+  };
+
+  const scheduleWebAudioChain = async (
+    msgId: string,
+    recitation: QuranRecitationPayload,
+    trackIdx: number,
+    startAtCtxTime: number | null,
+    offsetInTrackSec: number,
+    token: number,
+    preScheduledSource: AudioBufferSourceNode | null = null,
+    preScheduledClip: DecodedClip | null = null
+  ) => {
+    if (playbackTokenRef.current !== token) return;
+    const track = recitation.tracks[trackIdx];
+    if (!track) {
+      setActiveRecitation({ msgId, trackIndex: 0, isPlaying: false });
+      return;
+    }
+
+    const ctx = getAudioContext();
+    if (!ctx) {
+      playHtmlAudioTrack(msgId, recitation, trackIdx, token);
+      return;
+    }
+
+    const clip = preScheduledClip || (await fetchAndDecodeClip(track));
+    if (playbackTokenRef.current !== token) return;
+
+    if (!clip) {
+      playHtmlAudioTrack(msgId, recitation, trackIdx, token);
+      return;
+    }
+
+    const safeOffset = Math.max(0, offsetInTrackSec);
+    const playOffset = clip.trimStartSec + safeOffset;
+    const playDuration = Math.max(0.04, clip.trimEndSec - playOffset);
+    const actualStartAt = startAtCtxTime !== null ? startAtCtxTime : ctx.currentTime + 0.015;
+    const exactEndAt = actualStartAt + playDuration;
+
+    let src = preScheduledSource;
+    if (!src) {
+      src = ctx.createBufferSource();
+      src.buffer = clip.buffer;
+      src.connect(ctx.destination);
+      src.start(actualStartAt, playOffset, playDuration);
+    }
+    activeWebSourcesRef.current.add(src);
+    src.onended = () => {
+      activeWebSourcesRef.current.delete(src!);
+      try {
+        src!.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+
+    currentWebPlayRef.current = {
+      msgId,
+      recitation,
+      trackIdx,
+      startedAtCtxTime: actualStartAt,
+      baseOffsetSec: safeOffset,
+    };
+    setActiveRecitation({ msgId, trackIndex: trackIdx, isPlaying: true });
+    preloadUpcomingTracks(msgId, recitation, trackIdx);
+
+    const nextIdx = trackIdx + 1;
+    if (nextIdx >= recitation.tracks.length) {
+      const msUntilEnd = Math.max(10, (exactEndAt - ctx.currentTime) * 1000);
+      clearWebScheduleTimer();
+      webScheduleTimerRef.current = window.setTimeout(() => {
+        if (playbackTokenRef.current !== token) return;
+        currentWebPlayRef.current = null;
+        setActiveRecitation({ msgId, trackIndex: 0, isPlaying: false });
+      }, msUntilEnd);
+      return;
+    }
+
+    const nextTrack = recitation.tracks[nextIdx];
+    const nextClipPromise = fetchAndDecodeClip(nextTrack);
+
+    void nextClipPromise.then((nextClip) => {
+      if (playbackTokenRef.current !== token) return;
+      const nowCtx = ctx.currentTime;
+
+      if (nextClip && exactEndAt > nowCtx + 0.01) {
+        // Sample-accurate zero-gap scheduling directly on AudioContext clock!
+        const nextDur = Math.max(0.04, nextClip.trimEndSec - nextClip.trimStartSec);
+        const nextSrc = ctx.createBufferSource();
+        nextSrc.buffer = nextClip.buffer;
+        nextSrc.connect(ctx.destination);
+        nextSrc.start(exactEndAt, nextClip.trimStartSec, nextDur);
+        activeWebSourcesRef.current.add(nextSrc);
+
+        const msUntilNext = Math.max(0, (exactEndAt - nowCtx) * 1000);
+        clearWebScheduleTimer();
+        webScheduleTimerRef.current = window.setTimeout(() => {
+          void scheduleWebAudioChain(msgId, recitation, nextIdx, exactEndAt, 0, token, nextSrc, nextClip);
+        }, msUntilNext);
+      } else {
+        const msUntilEnd = Math.max(0, (exactEndAt - nowCtx) * 1000);
+        clearWebScheduleTimer();
+        webScheduleTimerRef.current = window.setTimeout(() => {
+          if (playbackTokenRef.current !== token) return;
+          currentWebPlayRef.current = null;
+          playRecitationTrackInternal(msgId, recitation, nextIdx, 0, token);
+        }, msUntilEnd);
+      }
+    });
+  };
+
+  const playRecitationTrackInternal = (
+    msgId: string,
+    recitation: QuranRecitationPayload,
+    trackIdx: number,
+    offsetSec: number,
+    existingToken?: number
+  ) => {
+    const track = recitation.tracks[trackIdx];
+    if (!track) {
+      stopRecitationPlayback();
+      return;
+    }
+    const token = existingToken ?? ++playbackTokenRef.current;
+    if (existingToken === undefined) {
+      stopAudioPlayback();
+      clearSegmentMonitor();
+      stopAllWebSources();
+      currentWebPlayRef.current = null;
+      activeTimedRangeRef.current = null;
+      if (recitationAudioRef.current) {
+        recitationAudioRef.current.onended = null;
+        recitationAudioRef.current.onerror = null;
+        recitationAudioRef.current.pause();
+        recitationAudioRef.current = null;
+      }
+    }
+    if (preloadedMsgIdRef.current !== msgId) {
+      clearPreloadedAudios();
+      preloadedMsgIdRef.current = msgId;
+    }
+
+    if (canUseWebAudioForTrack(track) && getAudioContext()) {
+      void scheduleWebAudioChain(msgId, recitation, trackIdx, null, offsetSec, token);
+    } else {
+      playHtmlAudioTrack(msgId, recitation, trackIdx, token);
+    }
+  };
+
+  const playRecitationTrack = (msgId: string, recitation: QuranRecitationPayload, trackIdx = 0) => {
+    playRecitationTrackInternal(msgId, recitation, trackIdx, 0);
+  };
+
+  function reciterFallbackName(rec: QuranRecitationPayload): string {
+    return rec.reciterName || 'القارئ';
+  }
+
+  const toggleRecitationPlay = (msgId: string, recitation: QuranRecitationPayload) => {
+    // Handle pause/resume for Web Audio API gapless playback
+    if (
+      activeRecitation?.msgId === msgId &&
+      currentWebPlayRef.current &&
+      currentWebPlayRef.current.msgId === msgId
+    ) {
+      const ctx = getAudioContext();
+      if (activeRecitation.isPlaying) {
+        const cur = currentWebPlayRef.current;
+        const elapsed = ctx ? Math.max(0, ctx.currentTime - cur.startedAtCtxTime) : 0;
+        const pausedAt = cur.baseOffsetSec + elapsed;
+        playbackTokenRef.current += 1;
+        stopAllWebSources();
+        currentWebPlayRef.current = { ...cur, pausedOffsetSec: pausedAt };
+        setActiveRecitation({ msgId, trackIndex: cur.trackIdx, isPlaying: false });
+      } else {
+        stopAudioPlayback();
+        const cur = currentWebPlayRef.current;
+        const resumeOffset = cur.pausedOffsetSec ?? 0;
+        currentWebPlayRef.current = null;
+        playRecitationTrackInternal(msgId, recitation, cur.trackIdx, resumeOffset);
+      }
+      return;
+    }
+
+    // Handle pause/resume for HTML5 <audio> fallback/MP3Quran playback
+    if (activeRecitation?.msgId === msgId && recitationAudioRef.current) {
+      const audio = recitationAudioRef.current;
+      if (activeRecitation.isPlaying) {
+        clearSegmentMonitor();
+        audio.pause();
+        setActiveRecitation({ ...activeRecitation, isPlaying: false });
+      } else {
+        stopAudioPlayback();
+        const timed = activeTimedRangeRef.current;
+        if (timed && timed.msgId === msgId) {
+          const tok = playbackTokenRef.current;
+          attachContinuousTimedMonitor(
+            audio,
+            tok,
+            msgId,
+            recitation,
+            timed.startIdx,
+            timed.endIdx,
+            timed.endSec
+          );
+        }
+        audio.play().then(
+          () => setActiveRecitation({ ...activeRecitation, isPlaying: true }),
+          () => playRecitationTrack(msgId, recitation, activeRecitation.trackIndex)
+        );
+      }
+      return;
+    }
+    playRecitationTrack(msgId, recitation, 0);
+  };
+
+  const playBase64Wav = (msgId: string, base64: string) => {
+    stopRecitationPlayback();
+    stopAudioPlayback();
+    try {
+      const audio = new Audio(`data:audio/wav;base64,${base64}`);
+      audioRef.current = audio;
+      setPlayingId(msgId);
+      audio.onended = () => setPlayingId(null);
+      audio.onerror = () => setPlayingId(null);
+      audio.play().catch(() => setPlayingId(null));
+    } catch {
+      setPlayingId(null);
+    }
+  };
+
+  const handlePlayOrFetchTts = async (item: ChatItem, silentOnFailure = false) => {
+    if (playingId === item.id) {
+      stopAudioPlayback();
+      return;
+    }
+    if (item.audioBase64) {
+      playBase64Wav(item.id, item.audioBase64);
+      return;
+    }
+    try {
+      const res = await apiRequest<{ audioBase64: string }>('/api/ai/tts', {
+        method: 'POST',
+        timeoutMs: silentOnFailure ? 20_000 : 30_000,
+        body: JSON.stringify({ text: item.text, fast: silentOnFailure }),
+      });
+      if (res.audioBase64) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === item.id ? { ...m, audioBase64: res.audioBase64 } : m))
+        );
+        playBase64Wav(item.id, res.audioBase64);
+      }
+    } catch (err) {
+      if (!silentOnFailure) {
+        setLocalError(err instanceof Error ? err.message : 'تعذر تشغيل الصوت.');
+      }
+    }
+  };
+
+  const isDisabledForUser = !aiEnabled && !isSheikh;
+
+  const buildHistoryPayload = () => {
+    const valid = messages.filter((m) => m.id !== 'welcome' && !m.failed && m.text.trim().length > 0);
+    const alternating: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    for (const item of valid.slice(-8)) {
+      if (alternating.length === 0 && item.role !== 'user') continue;
+      const last = alternating[alternating.length - 1];
+      if (last && last.role === item.role) {
+        last.text = `${last.text}\n${item.text.trim()}`;
+      } else {
+        alternating.push({ role: item.role, text: item.text.trim() });
+      }
+    }
+    return alternating;
+  };
+
+  const handleClearChat = () => {
+    stopAudioPlayback();
+    stopRecitationPlayback();
+    setLocalError(null);
+    setPendingImage(null);
+    setMessages((prev) => prev.slice(0, 1));
+  };
+
+  const handleImageFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLocalError(null);
+    try {
+      const attached = await readFileAsCompressedImage(file);
+      setPendingImage(attached);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'تعذر إرفاق الصورة.');
+    }
+  };
+
+  const startLiveCamera = async (facing: 'environment' | 'user' = cameraFacingMode) => {
+    if (isDisabledForUser || sending) return;
+    setLocalError(null);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      nativeCameraInputRef.current?.click();
+      return;
+    }
+
+    stopCameraStream();
+    setCameraOpen(true);
+    setCameraStarting(true);
+
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facing } },
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      cameraStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => undefined);
+      }
+    } catch {
+      stopCameraStream();
+      setCameraOpen(false);
+      // Fallback to native file/camera chooser when direct webcam access is blocked or unavailable
+      nativeCameraInputRef.current?.click();
+    } finally {
+      setCameraStarting(false);
+    }
+  };
+
+  const handleCaptureCameraFrame = async () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setLocalError('الكاميرا ليست جاهزة بعد، انتظر لحظة ثم حاول مجدداً.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const rawDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    try {
+      const compressed = await compressImageDataUrl(rawDataUrl, 'camera_capture.jpg');
+      setPendingImage(compressed);
+      stopCameraStream();
+      setCameraOpen(false);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'تعذر التقاط الصورة.');
+    }
+  };
+
+  const handleCloseCamera = () => {
+    stopCameraStream();
+    setCameraOpen(false);
+  };
+
+  const sendTextPrompt = async (textToSend: string) => {
+    const clean = textToSend.trim();
+    const attached = pendingImage;
+    if ((!clean && !attached) || sending || isDisabledForUser) return;
+
+    const displayText = clean || 'اقرأ هذه الصورة وساعدني فيما فيها.';
+    setLocalError(null);
+    const historySnapshot = buildHistoryPayload();
+    const userMsgId = `u_${Date.now()}`;
+    const userMsg: ChatItem = {
+      id: userMsgId,
+      role: 'user',
+      text: displayText,
+      imageDataUrl: attached?.previewDataUrl || null,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setPrompt('');
+    setPendingImage(null);
+    setSending(true);
+
+    try {
+      const res = await apiRequest<{
+        reply: string;
+        actionsExecuted?: ExecutedAction[];
+        recitation?: QuranRecitationPayload | null;
+        audioBase64?: string | null;
+      }>('/api/ai/ask', {
+        method: 'POST',
+        timeoutMs: 65_000,
+        body: JSON.stringify({
+          prompt: clean,
+          imageBase64: attached?.base64 || undefined,
+          imageMimeType: attached?.mimeType || undefined,
+          history: historySnapshot,
+          speakReply: autoSpeak,
+        }),
+      });
+
+      const assistantMsg: ChatItem = {
+        id: `a_${Date.now()}`,
+        role: 'assistant',
+        text: res.reply,
+        actions: res.actionsExecuted || [],
+        recitation: res.recitation || null,
+        audioBase64: res.audioBase64 || null,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+
+      if (res.recitation && res.recitation.tracks.length > 0) {
+        playRecitationTrack(assistantMsg.id, res.recitation, 0);
+      } else if (autoSpeak) {
+        if (res.audioBase64) {
+          playBase64Wav(assistantMsg.id, res.audioBase64);
+        } else {
+          void handlePlayOrFetchTts(assistantMsg, true);
+        }
+      }
+      if ((res.actionsExecuted || []).some((a) => a.ok) && onActionsExecuted) {
+        void Promise.resolve(onActionsExecuted()).catch(() => undefined);
+      }
+    } catch (err) {
+      setMessages((prev) => prev.map((m) => (m.id === userMsgId ? { ...m, failed: true } : m)));
+      setLocalError(err instanceof Error ? err.message : 'تعذر تنفيذ الطلب عبر المساعد الذكي.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    if (isDisabledForUser) return;
+    setLocalError(null);
+    stopAudioPlayback();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setLocalError('المتصفح لا يدعم تسجيل الصوت أو لم يتم منح إذن الميكروفون.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+      chunksRef.current = [];
+      cancelRecordRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        setRecording(false);
+        setRecordSeconds(0);
+
+        if (cancelRecordRef.current) return;
+
+        const actualMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0];
+        const blob = new Blob(chunksRef.current, { type: actualMime });
+        if (blob.size < 400) {
+          setLocalError('التسجيل الصوتي قصير جداً، حاول التحدث بوضوح.');
+          return;
+        }
+
+        const attached = pendingImageRef.current;
+        setPendingImage(null);
+        setSending(true);
+        try {
+          const base64 = await blobToBase64(blob);
+          const res = await apiRequest<{
+            transcript: string;
+            reply: string;
+            actionsExecuted?: ExecutedAction[];
+            recitation?: QuranRecitationPayload | null;
+            audioBase64?: string | null;
+          }>('/api/ai/voice', {
+            method: 'POST',
+            timeoutMs: 65_000,
+            body: JSON.stringify({
+              audioBase64: base64,
+              mimeType: actualMime,
+              imageBase64: attached?.base64 || undefined,
+              imageMimeType: attached?.mimeType || undefined,
+              history: buildHistoryPayload(),
+              speakReply: autoSpeak,
+            }),
+          });
+
+          const userMsg: ChatItem = {
+            id: `uv_${Date.now()}`,
+            role: 'user',
+            text: res.transcript,
+            viaVoice: true,
+            imageDataUrl: attached?.previewDataUrl || null,
+            createdAt: new Date().toISOString(),
+          };
+          const assistantMsg: ChatItem = {
+            id: `av_${Date.now() + 1}`,
+            role: 'assistant',
+            text: res.reply,
+            actions: res.actionsExecuted || [],
+            recitation: res.recitation || null,
+            audioBase64: res.audioBase64 || null,
+            createdAt: new Date().toISOString(),
+          };
+
+          setMessages((prev) => [...prev, userMsg, assistantMsg]);
+          if (res.recitation && res.recitation.tracks.length > 0) {
+            playRecitationTrack(assistantMsg.id, res.recitation, 0);
+          } else if (autoSpeak) {
+            if (res.audioBase64) {
+              playBase64Wav(assistantMsg.id, res.audioBase64);
+            } else {
+              void handlePlayOrFetchTts(assistantMsg, true);
+            }
+          }
+          if ((res.actionsExecuted || []).some((a) => a.ok) && onActionsExecuted) {
+            void Promise.resolve(onActionsExecuted()).catch(() => undefined);
+          }
+        } catch (err) {
+          setLocalError(err instanceof Error ? err.message : 'تعذر معالجة الرسالة الصوتية.');
+        } finally {
+          setSending(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setRecordSeconds(0);
+      timerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setLocalError('يرجى السماح بالوصول إلى الميكروفون من إعدادات المتصفح.');
+    }
+  };
+
+  const stopVoiceRecording = (cancel = false) => {
+    cancelRecordRef.current = cancel;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const quickCommands = isSheikh
+    ? [
+        'اقرأ لي حاجة على ذوقك',
+        'اقرأ سورة الفاتحة كل آية بصوت شيخ مختلف',
+        'اقرأ الفاتحة: آية 1 الحصري، 2 المنشاوي، 3 العفاسي، 4 إدريس أبكر',
+        'اعرض لي ملخص المنصة والطلاب والحضور اليوم',
+      ]
+    : [
+        'اقرأ لي حاجة على ذوقك',
+        'اقرأ سورة الفاتحة كل آية بصوت شيخ مختلف',
+        'اقرأ آية الكرسي بصوت إدريس أبكر',
+        'اشرح لي نظرية النسبية ببساطة',
+      ];
+
+  return (
+    <div className="rounded-3xl border border-slate-100 bg-white p-5 sm:p-6 shadow-[0_10px_34px_-12px_rgba(15,23,42,0.08)] space-y-4">
+      {/* Hidden file inputs for image attach & native camera fallback */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleImageFileSelected}
+        className="hidden"
+      />
+      <input
+        ref={nativeCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleImageFileSelected}
+        className="hidden"
+      />
+
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#E1F4FD] text-[#0096D6]">
+            <Bot className="h-6 w-6" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                المساعد الصوتي الذكي {isSheikh ? '(تحت أمر الشيخ الكامل)' : ''}
+              </h3>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                  aiEnabled || isSheikh ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {aiEnabled || isSheikh ? 'مُفعّل وجاهز' : 'معطّل'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isSheikh
+                ? 'اسألني عن أي شيء في العالم مثل ChatGPT، أو تحكم في المنصة، أو اطلب أي سورة بأي قارئ أو كل آية بشيخ.'
+                : isTeam
+                ? 'محادثة ذكية شاملة مثل ChatGPT مع تلاوات قرآنية بأكثر من 125 قارئاً حول العالم.'
+                : 'اسألني أي سؤال عام أو علمي أو دراسي مثل ChatGPT، أو اطلب تلاوة أي سورة بأي قارئ أو «على ذوقك».'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {messages.length > 1 && (
+            <button
+              type="button"
+              onClick={handleClearChat}
+              className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              مسح المحادثة
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (autoSpeak) stopAudioPlayback();
+              setAutoSpeak((v) => !v);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+              autoSpeak ? 'bg-sky-50 text-[#0086BA] border border-sky-200' : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {autoSpeak ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            {autoSpeak ? 'الرد الصوتي التلقائي: مُفعّل' : 'الرد الصوتي التلقائي: صامت'}
+          </button>
+        </div>
+      </div>
+
+      {isDisabledForUser && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-900">
+          المساعد الذكي معطّل حالياً من إعدادات المنصة. يمكن للشيخ المالك استخدامه دائماً أو إعادة تفعيله للطلاب والمعلمين.
+        </div>
+      )}
+
+      {/* Quick Commands */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 ml-1">
+          <Sparkles className="h-3.5 w-3.5 text-[#0096D6]" />
+          أوامر سريعة:
+        </span>
+        {quickCommands.map((cmd) => (
+          <button
+            key={cmd}
+            type="button"
+            disabled={isDisabledForUser}
+            onClick={() => setPrompt(cmd)}
+            className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#00A8E8] hover:bg-sky-50 disabled:opacity-50 cursor-pointer"
+          >
+            {cmd}
+          </button>
+        ))}
+      </div>
+
+      {localError && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-800">
+          {localError}
+        </div>
+      )}
+
+      {/* Conversation Thread */}
+      <div className="max-h-96 overflow-y-auto space-y-3 rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4">
+        {messages.map((m) => (
+          <div
+            key={m.id}
+            className={`flex flex-col ${m.role === 'user' ? 'items-start' : 'items-end'}`}
+          >
+            <div
+              className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed shadow-2xs ${
+                m.role === 'user'
+                  ? m.failed
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-[#00A8E8] text-white'
+                  : 'bg-white border border-slate-200/80 text-slate-800'
+              }`}
+            >
+              {m.viaVoice && (
+                <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold">
+                  <Mic className="h-3 w-3" /> رسالة صوتية
+                </div>
+              )}
+              {m.imageDataUrl && (
+                <div className="mb-2">
+                  <button
+                    type="button"
+                    onClick={() => setZoomedImageUrl(m.imageDataUrl || null)}
+                    className="block overflow-hidden rounded-xl border border-white/30 bg-black/10 cursor-zoom-in"
+                    title="اضغط لتكبير الصورة"
+                  >
+                    <img
+                      src={m.imageDataUrl}
+                      alt="صورة مرفقة"
+                      className="max-h-48 max-w-full object-contain"
+                    />
+                  </button>
+                </div>
+              )}
+              <div className="whitespace-pre-wrap">{m.text}</div>
+              {m.failed && (
+                <div className="mt-1 text-[10px] font-bold text-rose-100">تعذر إرسال هذه الرسالة</div>
+              )}
+
+              {m.actions && m.actions.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2">
+                  {m.actions.map((act, idx) => (
+                    <span
+                      key={`${m.id}_act_${idx}`}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                        act.ok
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-800 border border-rose-200'
+                      }`}
+                    >
+                      {act.ok ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
+                      {act.label}: {act.summary}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {m.recitation && m.recitation.tracks.length > 0 && (() => {
+                const rec = m.recitation;
+                const isMsgActive = activeRecitation?.msgId === m.id;
+                const currentIdx = isMsgActive ? activeRecitation.trackIndex : 0;
+                const isPlaying = isMsgActive && activeRecitation.isPlaying;
+                const currentTrack = rec.tracks[currentIdx] || rec.tracks[0];
+
+                return (
+                  <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-emerald-700 text-white">
+                          <BookOpen className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-emerald-950">
+                            <span>
+                              {rec.isMultiReciter
+                                ? `${currentTrack?.reciterName || rec.reciterName} — سورة ${rec.surahName}`
+                                : `${rec.reciterName} — سورة ${rec.surahName}`}
+                            </span>
+                            {rec.isRandomSelection && (
+                              <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                على ذوقي
+                              </span>
+                            )}
+                            {rec.isMultiReciter && (
+                              <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                                تلاوة متنوعة
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                            {rec.tracks.length === 1
+                              ? `الآية ${rec.fromAyah}`
+                              : rec.fromAyah === rec.toAyah
+                              ? `الآية ${rec.fromAyah} · ${rec.tracks.length} قارئاً`
+                              : `الآية ${currentTrack.ayahNumber} (من ${rec.fromAyah} إلى ${rec.toAyah})`}
+                            {rec.isMultiReciter && rec.reciterName ? ` · ${rec.reciterName}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {rec.tracks.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={currentIdx <= 0}
+                            onClick={() => playRecitationTrack(m.id, rec, Math.max(0, currentIdx - 1))}
+                            title="الآية السابقة"
+                            className="rounded-lg border border-emerald-200 bg-white p-1.5 text-emerald-800 hover:bg-emerald-100 disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleRecitationPlay(m.id, rec)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {isPlaying ? (
+                            <>
+                              <Pause className="h-3.5 w-3.5 fill-current" /> إيقاف مؤقت
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3.5 w-3.5 fill-current" /> تشغيل التلاوة
+                            </>
+                          )}
+                        </button>
+                        {rec.tracks.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={currentIdx >= rec.tracks.length - 1}
+                            onClick={() =>
+                              playRecitationTrack(m.id, rec, Math.min(rec.tracks.length - 1, currentIdx + 1))
+                            }
+                            title="الآية التالية"
+                            className="rounded-lg border border-emerald-200 bg-white p-1.5 text-emerald-800 hover:bg-emerald-100 disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {currentTrack?.ayahText && (
+                      <div className="rounded-xl border border-emerald-200/80 bg-white px-3.5 py-2.5 text-sm sm:text-base leading-loose font-serif text-slate-900">
+                        ﴿ {currentTrack.ayahText} ﴾{' '}
+                        <span className="text-xs font-sans font-bold text-emerald-700">
+                          [{rec.surahName}: {currentTrack.ayahNumber}]
+                        </span>
+                      </div>
+                    )}
+
+                    {rec.tracks.length > 1 && (
+                      <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1 pt-0.5 pr-0.5">
+                        {rec.tracks.map((tr, idx) => {
+                          const isCurrent = idx === currentIdx && isMsgActive;
+                          const shortReciter =
+                            rec.isMultiReciter && tr.reciterName
+                              ? tr.reciterName.replace(/^الشيخ\s+/, '').split('(')[0].trim()
+                              : '';
+                          const isSameAyahMultiReciters = rec.fromAyah === rec.toAyah && rec.isMultiReciter;
+                          return (
+                            <button
+                              key={`${m.id}_tr_${idx}_${tr.reciterId}_${tr.ayahNumber}`}
+                              type="button"
+                              onClick={() => playRecitationTrack(m.id, rec, idx)}
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
+                                isCurrent
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'bg-white border border-emerald-200 text-emerald-900 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {isSameAyahMultiReciters
+                                ? `${idx + 1}. ${shortReciter || `آية ${tr.ayahNumber}`}`
+                                : `آية ${tr.ayahNumber}${shortReciter ? ` · ${shortReciter}` : ''}`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {m.role === 'assistant' && !m.recitation && (
+                <div className="mt-2 flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() => handlePlayOrFetchTts(m)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-sky-50 hover:text-[#0086BA] cursor-pointer"
+                  >
+                    {playingId === m.id ? (
+                      <>
+                        <Square className="h-3 w-3 fill-current" /> إيقاف الصوت
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5" /> استماع للرد
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {sending && (
+          <div className="flex items-center gap-2 text-xs font-bold text-[#0086BA] px-2">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            جاري المعالجة والتنفيذ...
+          </div>
+        )}
+        <div ref={scrollEndRef} />
+      </div>
+
+      {/* Pending Image Attachment Preview */}
+      {pendingImage && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 px-3 py-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={pendingImage.previewDataUrl}
+              alt="معاينة الصورة المرفقة"
+              className="h-14 w-14 rounded-xl border border-sky-200 object-cover bg-white shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 truncate">
+                صورة جاهزة للإرسال مع الرسالة
+              </div>
+              <div className="text-[11px] text-slate-500">
+                يمكنك كتابة سؤالك أو إرسال الصورة مباشرة أو التسجيل الصوتي معها.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPendingImage(null)}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-100 hover:text-rose-700 cursor-pointer shrink-0"
+            title="إزالة الصورة"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Input, Image, Camera & Voice Bar */}
+      <div className="flex flex-wrap items-center gap-2">
+        {recording ? (
+          <div className="flex flex-1 items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-50 px-4 py-2.5">
+            <div className="flex items-center gap-2.5 text-rose-700">
+              <span className="h-3 w-3 rounded-full bg-rose-600 animate-ping" />
+              <span className="text-xs sm:text-sm font-extrabold">
+                جاري تسجيل صوتك... ({String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:
+                {String(recordSeconds % 60).padStart(2, '0')})
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => stopVoiceRecording(true)}
+                className="rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => stopVoiceRecording(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                إرسال الصوت
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendTextPrompt(prompt);
+            }}
+            className="flex flex-1 flex-wrap items-center gap-2"
+          >
+            <button
+              type="button"
+              disabled={sending || isDisabledForUser}
+              onClick={startVoiceRecording}
+              title="اضغط للتحدث بالصوت"
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-[#00A8E8] px-3.5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <Mic className="h-4 w-4" />
+              تحدث صوتياً
+            </button>
+            <button
+              type="button"
+              disabled={sending || isDisabledForUser}
+              onClick={() => startLiveCamera(cameraFacingMode)}
+              title="التقاط صورة بالكاميرا وإرسالها للمساعد الذكي"
+              className="inline-flex items-center gap-1.5 rounded-2xl border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs font-bold text-[#0086BA] hover:bg-sky-100 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <Camera className="h-4 w-4" />
+              <span className="hidden sm:inline">تصوير</span>
+            </button>
+            <button
+              type="button"
+              disabled={sending || isDisabledForUser}
+              onClick={() => fileInputRef.current?.click()}
+              title="إرفاق صورة من الجهاز"
+              className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <ImagePlus className="h-4 w-4" />
+              <span className="hidden sm:inline">إرفاق صورة</span>
+            </button>
+            <input
+              type="text"
+              placeholder={
+                isDisabledForUser
+                  ? 'المساعد الذكي معطّل حالياً من إدارة المنصة'
+                  : isSheikh
+                  ? 'اسأل في أي مجال مثل ChatGPT، أو اطلب تلاوة أي سورة/قارئ، أو نفّذ أوامر المنصة...'
+                  : pendingImage
+                  ? 'اكتب سؤالك حول الصورة أو اضغط إرسال مباشرة...'
+                  : 'اسأل أي سؤال مثل ChatGPT، أو اطلب تلاوة بأي شيخ أو «على ذوقك»...'
+              }
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              disabled={sending || isDisabledForUser}
+              className="flex-1 min-w-[180px] rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              disabled={sending || isDisabledForUser || (!prompt.trim() && !pendingImage)}
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <Send className="h-4 w-4" />
+              إرسال
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Live Camera Capture Modal */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-4 text-white shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Camera className="h-4 w-4 text-sky-400" />
+                تصوير صورة للمساعد الذكي
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseCamera}
+                className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black flex items-center justify-center">
+              {cameraStarting && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/60 z-10 text-xs font-bold gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  جاري تشغيل الكاميرا...
+                </div>
+              )}
+              <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = cameraFacingMode === 'environment' ? 'user' : 'environment';
+                  setCameraFacingMode(next);
+                  void startLiveCamera(next);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+              >
+                <SwitchCamera className="h-4 w-4" />
+                تبديل الكاميرا
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseCamera();
+                    nativeCameraInputRef.current?.click();
+                  }}
+                  className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                >
+                  اختيار ملف
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCaptureCameraFrame}
+                  disabled={cameraStarting}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#00A8E8] px-4 py-2 text-xs font-bold text-white hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer"
+                >
+                  <Camera className="h-4 w-4" />
+                  التقاط الصورة
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image Lightbox Modal */}
+      {zoomedImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setZoomedImageUrl(null)}
+        >
+          <div className="relative max-w-3xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setZoomedImageUrl(null)}
+              className="absolute -top-3 -left-3 rounded-full bg-white p-1.5 text-slate-900 shadow-lg hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <img
+              src={zoomedImageUrl}
+              alt="عرض الصورة بالحجم الكامل"
+              className="max-h-[85vh] max-w-full rounded-2xl border border-white/20 bg-white object-contain shadow-2xl"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
