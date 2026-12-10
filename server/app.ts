@@ -161,6 +161,53 @@ export function createApiApp(): Express {
 </html>`);
   });
 
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+
+    const envFingerprints = (process.env.TWA_SHA256_FINGERPRINTS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const envPackage = (process.env.TWA_PACKAGE_NAME || '').trim();
+
+    if (envFingerprints.length > 0) {
+      res.json([
+        {
+          relation: ['delegate_permission/common.handle_all_urls'],
+          target: {
+            namespace: 'android_app',
+            package_name: envPackage || 'app.vercel.v20_rouge_nine.twa',
+            sha256_cert_fingerprints: envFingerprints,
+          },
+        },
+      ]);
+      return;
+    }
+
+    const candidates = [
+      path.resolve(process.cwd(), 'public/.well-known/assetlinks.json'),
+      path.resolve(process.cwd(), 'dist/.well-known/assetlinks.json'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        res.sendFile(candidate);
+        return;
+      }
+    }
+
+    res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: 'app.vercel.v20_rouge_nine.twa',
+          sha256_cert_fingerprints: ['ضع_هنا_بصمة_SHA256'],
+        },
+      },
+    ]);
+  });
+
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');

@@ -34,6 +34,19 @@
       ]
     },
     {
+      "source": "/.well-known/assetlinks.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/",
       "headers": [
         {
@@ -53,7 +66,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|src/assets/|pwa-|apple-touch-icon\\.png|icon\\.svg|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-|.*\\.(?:mp4|webm|png|svg|ico|jpg|jpeg|webp|json|txt)$).*)",
+      "source": "/((?!api/|\\.well-known/|assets/|src/assets/|pwa-|apple-touch-icon\\.png|icon\\.svg|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-|.*\\.(?:mp4|webm|png|svg|ico|jpg|jpeg|webp|json|txt)$).*)",
       "destination": "/index.html"
     }
   ]
