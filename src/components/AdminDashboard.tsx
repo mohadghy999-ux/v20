@@ -208,6 +208,7 @@ interface AdminOverviewData {
   draftChallenge?: RewardChallenge | null;
   draftRewards?: AdminOverviewData['rewards'];
   previousChallenges?: PreviousChallengeSummary[];
+  unpublishedEndedChallenges?: PreviousChallengeSummary[];
   rewards: Array<{
     id: number;
     challenge_id?: number | null;
@@ -520,6 +521,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [savingChallengeDraft, setSavingChallengeDraft] = useState(false);
   const [publishingChallenge, setPublishingChallenge] = useState(false);
   const [discardingDraft, setDiscardingDraft] = useState(false);
+  const [publishingWinnersChallengeId, setPublishingWinnersChallengeId] = useState<number | null>(null);
+  const [publishPreviousWinnersOnNew, setPublishPreviousWinnersOnNew] = useState(true);
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [notifForm, setNotifForm] = useState({ targetType: 'students', studentId: '', title: '', body: '' });
 
@@ -1450,6 +1453,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       await apiRequest(`/api/admin/rewards/challenges/${challengeId}/publish`, {
         method: 'POST',
+        body: JSON.stringify({ publishPreviousWinners: publishPreviousWinnersOnNew }),
       });
       setShowNewChallengeCreator(false);
       setNewChallengeForm({
@@ -1459,12 +1463,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         endsAt: '',
         mode: 'duration',
       });
-      showSuccess('تم نشر التحدي الجديد للطلاب بنجاح! وتم نقل التحدي السابق إلى «نتيجة التحدي السابق».');
+      showSuccess(
+        publishPreviousWinnersOnNew
+          ? 'تم نشر التحدي الجديد بجوائزه للطلاب، وإظهار الفائزين في التحدي السابق!'
+          : 'تم نشر التحدي الجديد بجوائزه للطلاب بنجاح!'
+      );
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر نشر التحدي.');
     } finally {
       setPublishingChallenge(false);
+    }
+  };
+
+  const handlePublishChallengeWinners = async (challengeId: number) => {
+    if (!isSheikh && !isTeam) return;
+    setPublishingWinnersChallengeId(challengeId);
+    setError(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; winnersCount: number }>(
+        `/api/admin/rewards/challenges/${challengeId}/publish-winners`,
+        { method: 'POST' }
+      );
+      showSuccess(
+        res.winnersCount > 0
+          ? `تم نشر نتائج التحدي وإعلان ${res.winnersCount} فائز للطلاب بنجاح!`
+          : 'تم نشر نتائج التحدي للطلاب بنجاح.'
+      );
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر نشر الفائزين.');
+    } finally {
+      setPublishingWinnersChallengeId(null);
     }
   };
 
@@ -1538,7 +1568,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setResetWinnersOnDuration(false);
       showSuccess(
         opts.endNow
-          ? 'تم إنهاء تحدي الجوائز وإعلان الفائزين بالسحب العشوائي!'
+          ? 'تم إنهاء التحدي وإخفاء جوائزه عن الطلاب وإجراء السحب العشوائي تلقائياً! يمكنك نشر الفائزين للطلاب في أي وقت.'
           : 'تم تحديث مدة الجوائز بنجاح وتزامن العداد التنازلي للطلاب.'
       );
       await loadOverview();
@@ -3397,6 +3427,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 const draftCh = data.draftChallenge || null;
                 const draftRewardsList = data.draftRewards || [];
                 const previousChallengesList = data.previousChallenges || [];
+                const unpublishedEndedList = data.unpublishedEndedChallenges || [];
 
                 if (showPreviousChallengePage) {
                   return (
@@ -3860,13 +3891,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 ...prev,
                                 title:
                                   prev.title ||
-                                  `تحدي الجوائز رقم ${(previousChallengesList.length || 0) + (activeCh ? 2 : 1)}`,
+                                  `تحدي الجوائز رقم ${(previousChallengesList.length || 0) + unpublishedEndedList.length + (activeCh?.status === 'active' ? 2 : 1)}`,
                               }));
                             }}
                             className="el-btn-press inline-flex items-center gap-2 rounded-2xl bg-gradient-to-l from-[#00A8E8] to-[#0086BA] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_10px_22px_-8px_rgba(0,168,232,0.55)] hover:brightness-105 cursor-pointer whitespace-nowrap shrink-0"
                           >
                             <Plus className="h-4 w-4" />
-                            <span>بداية تحدي جديد</span>
+                            <span>إضافة تحدي جديد</span>
                           </button>
                         )}
                         <button
@@ -3875,10 +3906,106 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           className="el-btn-press inline-flex items-center gap-2 rounded-2xl bg-gradient-to-l from-[#1E40AF] to-[#2563EB] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:brightness-110 cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <Trophy className="h-4 w-4 text-amber-300" />
-                          <span>نتيجة التحدي السابق</span>
+                          <span>إظهار الفائزين في التحدي السابق</span>
                         </button>
                       </div>
                     </div>
+
+                    {/* UNPUBLISHED ENDED CHALLENGES — READY TO PUBLISH WINNERS ANYTIME (Sheikh & Team) */}
+                    {canManageRewards && unpublishedEndedList.length > 0 && (
+                      <div className="rounded-[26px] border-2 border-amber-300 bg-gradient-to-l from-amber-50/90 via-white to-emerald-50/70 p-5 sm:p-6 shadow-[0_14px_34px_-14px_rgba(245,158,11,0.35)] space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500 text-white shadow-xs">
+                              <Megaphone className="h-5 w-5" />
+                            </div>
+                            <div>
+                              <h3 className="text-base font-extrabold text-slate-900">
+                                تحديات منتهية بانتظار نشر الفائزين ({unpublishedEndedList.length})
+                              </h3>
+                              <p className="text-xs text-slate-600">
+                                تم إجراء السحب العشوائي تلقائياً لهذه التحديات. الطلاب يرون حالياً «انتهى التحدي، ستظهر النتائج فيما بعد» وجوائز التحدي مخفية، ويمكنك نشر الفائزين في أي وقت.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-3">
+                          {unpublishedEndedList.map((uch) => (
+                            <div
+                              key={uch.id}
+                              className="rounded-2xl border border-amber-200 bg-white p-4 space-y-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-sm font-extrabold text-slate-900">{uch.title}</span>
+                                    <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                                      انتهى · السحب التلقائي مكتمل ({uch.totalWinners} فائز)
+                                    </span>
+                                  </div>
+                                  {uch.ends_at && (
+                                    <p className="mt-0.5 text-[11px] text-slate-500">
+                                      انتهى في: {formatArabicDateTime(uch.ends_at)}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={publishingWinnersChallengeId === uch.id}
+                                    onClick={() => void handlePublishChallengeWinners(uch.id)}
+                                    className="el-btn-press inline-flex items-center gap-2 rounded-xl bg-gradient-to-l from-emerald-600 to-teal-600 px-4 py-2 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Megaphone className="h-4 w-4" />
+                                    <span>
+                                      {publishingWinnersChallengeId === uch.id
+                                        ? 'جاري نشر الفائزين...'
+                                        : 'نشر الفائزين للطلاب الآن'}
+                                    </span>
+                                  </button>
+                                </div>
+                              </div>
+
+                              {uch.rewards.length > 0 && (
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                  {uch.rewards.map((urw) => (
+                                    <div
+                                      key={urw.id}
+                                      className="rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-3 text-xs space-y-1.5"
+                                    >
+                                      <div className="font-extrabold text-slate-900">{urw.title}</div>
+                                      {urw.winners.length === 0 ? (
+                                        <div className="text-[11px] text-slate-400">
+                                          لم يشارك طلاب على هذه الجائزة
+                                        </div>
+                                      ) : (
+                                        <div className="space-y-1">
+                                          {urw.winners.map((w, wi) => (
+                                            <div
+                                              key={`${urw.id}-${w.studentId}-${wi}`}
+                                              className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1 border border-amber-100"
+                                            >
+                                              <span className="font-bold text-emerald-800 truncate">
+                                                🏆 {w.studentName}
+                                              </span>
+                                              <span className="font-mono-num text-[10px] text-slate-500 shrink-0">
+                                                {w.chancesCount}/{w.totalPoolChances}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* STEP-BY-STEP NEW CHALLENGE BUILDER WORKSPACE (Sheikh & Team) */}
                     {isDraftWorkspaceOpen && (
@@ -4076,8 +4203,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3">
                                 <p className="text-xs font-bold text-emerald-950 leading-relaxed">
-                                  عند الضغط على «نشر التحدي للطلاب»، يصل التحدي وجميع الهدايا فوراً للطلاب ويبدأ العد التنازلي، وينتقل أي تحدٍ سابق إلى صفحة «نتيجة التحدي السابق».
+                                  عند الضغط على «نشر التحدي للطلاب الآن»، يظهر التحدي الجديد بجوائزه فوراً للطلاب ويبدأ العد التنازلي.
                                 </p>
+                                {unpublishedEndedList.length > 0 && (
+                                  <label className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={publishPreviousWinnersOnNew}
+                                      onChange={(e) => setPublishPreviousWinnersOnNew(e.target.checked)}
+                                    />
+                                    <span>
+                                      إظهار الفائزين في التحدي السابق للطلاب تلقائياً عند نشر التحدي الجديد
+                                    </span>
+                                  </label>
+                                )}
                                 <button
                                   type="button"
                                   disabled={publishingChallenge || draftRewardsList.length === 0}
@@ -4112,23 +4251,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <p className="text-xs text-slate-500">
                               {endAtStr
                                 ? `ينتهي التحدي الحالي في: ${formatArabicDateTime(endAtStr)} ${
-                                    isChallengeExpired ? '— (منتهي وتم السحب)' : '— (نشط الآن وسيُجرى السحب تلقائياً عند الانتهاء)'
+                                    isChallengeExpired
+                                      ? activeCh?.winners_published
+                                        ? '— (منتهي وتم نشر الفائزين للطلاب)'
+                                        : '— (منتهي وتم السحب التلقائي · مخفي عن الطلاب حتى النشر)'
+                                      : '— (نشط الآن وسيُجرى السحب تلقائياً عند الانتهاء)'
                                   }`
-                                : 'لم يُنشر تحدٍ نشط بعد — اضغط «بداية تحدي جديد» لإنشاء التحدي ونشره للطلاب'}
+                                : 'لم يُنشر تحدٍ نشط بعد — اضغط «إضافة تحدي جديد» لإنشاء التحدي ونشره للطلاب'}
                             </p>
                           </div>
                         </div>
 
                         {canManageRewards && (
-                          <button
-                            type="button"
-                            disabled={drawingRewardId === 'all'}
-                            onClick={() => void handleRunRandomDraw(undefined, false)}
-                            className="el-btn-press inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-l from-emerald-600 to-teal-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                          >
-                            <Dices className="h-4 w-4" />
-                            {drawingRewardId === 'all' ? 'جاري السحب...' : 'إجراء السحب العشوائي الآن (لكل الهدايا)'}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {activeCh && isChallengeExpired && !activeCh.winners_published && (
+                              <button
+                                type="button"
+                                disabled={publishingWinnersChallengeId === activeCh.id}
+                                onClick={() => void handlePublishChallengeWinners(activeCh.id)}
+                                className="el-btn-press inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-l from-amber-500 to-orange-500 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                              >
+                                <Megaphone className="h-4 w-4" />
+                                {publishingWinnersChallengeId === activeCh.id
+                                  ? 'جاري النشر...'
+                                  : 'نشر الفائزين للطلاب'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={drawingRewardId === 'all'}
+                              onClick={() => void handleRunRandomDraw(undefined, isChallengeExpired)}
+                              className="el-btn-press inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-l from-emerald-600 to-teal-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              <Dices className="h-4 w-4" />
+                              {drawingRewardId === 'all'
+                                ? 'جاري السحب...'
+                                : isChallengeExpired
+                                ? 'إعادة السحب العشوائي'
+                                : 'إجراء السحب العشوائي الآن (لكل الهدايا)'}
+                            </button>
+                          </div>
                         )}
                       </div>
 
@@ -4137,6 +4299,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           endsAt={endAtStr}
                           challengeTitle={activeCh?.title}
                           challengeStatus={activeCh?.status}
+                          winnersPublished={Boolean(activeCh?.winners_published)}
+                          isAdminView={true}
                           onExpired={() => void loadOverview(true)}
                         />
                       )}
@@ -4158,11 +4322,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             ))}
                             <button
                               type="button"
-                              disabled={savingDuration}
+                              disabled={savingDuration || isChallengeExpired}
                               onClick={() => void handleSaveChallengeDuration({ endNow: true })}
                               className="el-btn-press rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
                             >
-                              إنهاء التحدي الآن وإعلان الفائزين
+                              إنهاء التحدي الآن (سحب تلقائي)
                             </button>
                           </div>
 
@@ -4236,14 +4400,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </p>
                           </div>
                         </div>
-                        <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900 font-mono-num">
-                          {allWinners.length} فائز
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900 font-mono-num">
+                            {allWinners.length} فائز
+                          </span>
+                          {activeCh && (
+                            <span
+                              className={`rounded-full px-3 py-1 text-[11px] font-extrabold ${
+                                activeCh.winners_published
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : isChallengeExpired
+                                  ? 'bg-indigo-100 text-indigo-800'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {activeCh.winners_published
+                                ? 'منشور للطلاب ✓'
+                                : isChallengeExpired
+                                ? 'مخفي عن الطلاب حتى النشر'
+                                : 'تحدي نشط'}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {allWinners.length === 0 ? (
                         <div className="rounded-2xl bg-white/90 border border-amber-100 p-5 text-center text-xs text-slate-500">
-                          لم يتم إجراء السحب العشوائي لهذا التحدي بعد. يظهر الفائزون والهدايا التي فازوا بها هنا تلقائياً عند انتهاء مدة التحدي.
+                          {isChallengeExpired && !activeCh?.winners_published && isTeacher
+                            ? 'انتهى التحدي وتم إخفاء جوائزه — بانتظار نشر الفائزين من فضيلة الشيخ أو فريق العمل.'
+                            : 'لم يتم إجراء السحب العشوائي لهذا التحدي بعد. يظهر الفائزون والهدايا التي فازوا بها هنا تلقائياً عند انتهاء مدة التحدي.'}
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -4359,8 +4544,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       )}
                     </div>
 
-                    {/* Bottom Full-Width "نتيجة التحدي السابق" Button (matching Screenshot 1) */}
+                    {/* Bottom Full-Width "إظهار الفائزين في التحدي السابق" Button (matching Screenshot 1) */}
                     <PreviousChallengeCtaButton
+                      label="إظهار الفائزين في التحدي السابق"
                       onClick={() => setShowPreviousChallengePage(true)}
                       count={previousChallengesList.length}
                     />

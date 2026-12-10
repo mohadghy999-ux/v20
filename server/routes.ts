@@ -77,6 +77,7 @@ import {
   ensureExpiredChallengesDrawn,
   getPreviousChallengesPayload,
   parseRewardImages,
+  publishChallengeWinners,
   runWeightedRewardDraw,
   type RewardChallengeRow,
 } from './challenges.ts';
@@ -2310,9 +2311,13 @@ export function registerRoutes(app: Express): void {
       const activeChallenge = allChallenges.find((c) => c.status === 'active') || null;
       const latestEndedChallenge = allChallenges.find((c) => c.status === 'ended') || null;
       const displayChallenge = activeChallenge || latestEndedChallenge || null;
-      const displayRewards = displayChallenge
-        ? rawRewards.filter((rw) => Number(rw.challenge_id) === displayChallenge.id)
-        : rawRewards.filter((rw) => rw.challenge_id === null || rw.challenge_id === undefined);
+      const activeChallengeStillOpen = Boolean(
+        activeChallenge &&
+          (!activeChallenge.ends_at || Date.parse(activeChallenge.ends_at) > Date.now())
+      );
+      const displayRewards = activeChallengeStillOpen && activeChallenge
+        ? rawRewards.filter((rw) => Number(rw.challenge_id) === activeChallenge.id)
+        : [];
 
       const claimsByReward = new Map<
         number,
@@ -3257,6 +3262,7 @@ export function registerRoutes(app: Express): void {
         assignments,
         studentWirds,
         previousChallenges,
+        allEndedChallengesForAdmin,
         elevatedExtras,
       ] = await Promise.all([
         db.all<Record<string, unknown>>(
@@ -3383,6 +3389,9 @@ export function registerRoutes(app: Express): void {
            LIMIT 180`
         ),
         getPreviousChallengesPayload(null),
+        isElevatedAdmin
+          ? getPreviousChallengesPayload(null, { includeUnpublished: true })
+          : Promise.resolve([]),
         isElevatedAdmin
           ? Promise.all([
               db.all('SELECT * FROM team_audit_logs ORDER BY created_at DESC LIMIT 60'),
@@ -3549,14 +3558,25 @@ export function registerRoutes(app: Express): void {
         ? rewards.filter((rw) => Number(rw.challenge_id) === draftChallenge.id)
         : [];
 
-      const enrichedRewards = displayRewardsRaw.map(enrichRewardRow);
+      const canRevealWinnersInDisplay = Boolean(
+        isElevatedAdmin || !displayChallenge || displayChallenge.status !== 'ended' || Number(displayChallenge.winners_published || 0) === 1
+      );
+      const enrichedRewards = displayRewardsRaw.map((rw) => {
+        const enriched = enrichRewardRow(rw);
+        return canRevealWinnersInDisplay ? enriched : { ...enriched, winners: [] };
+      });
       const enrichedDraftRewards = isElevatedAdmin ? draftRewardsRaw.map(enrichRewardRow) : [];
-      const currentChallengeWinners = displayChallenge
+      const currentChallengeWinners = !canRevealWinnersInDisplay
+        ? []
+        : displayChallenge
         ? rewardWinners.filter((w) => Number(w.challenge_id) === displayChallenge.id)
         : rewardWinners;
       const currentChallengeRequests = displayChallenge
         ? rewardRequests.filter((rr) => Number(rr.challenge_id) === displayChallenge.id)
         : rewardRequests;
+      const unpublishedEndedChallenges = isElevatedAdmin
+        ? allEndedChallengesForAdmin.filter((c) => Number(c.winners_published || 0) === 0)
+        : [];
 
       res.json({
         stats,
@@ -3572,6 +3592,7 @@ export function registerRoutes(app: Express): void {
         draftChallenge: isElevatedAdmin ? draftChallenge : null,
         draftRewards: enrichedDraftRewards,
         previousChallenges,
+        unpublishedEndedChallenges,
         rewards: enrichedRewards,
         rewardRequests: currentChallengeRequests,
         rewardWinners: currentChallengeWinners,
@@ -4399,6 +4420,7 @@ export function registerRoutes(app: Express): void {
       }
 
       const now = new Date().toISOString();
+      const shouldPublishPreviousWinners = req.body?.publishPreviousWinners !== false;
 
       // Close and auto-draw any currently active challenge so it becomes the previous challenge
       const prevActives = await db.all<RewardChallengeRow>(
@@ -4410,6 +4432,7 @@ export function registerRoutes(app: Express): void {
           challengeId: prev.id,
           drawnByLabel: `${req.auth!.label} (إغلاق التحدي عند نشر تحدي جديد)`,
           forceRedraw: false,
+          notifyWinners: false,
         }).catch(() => undefined);
         await db.run(
           `UPDATE reward_challenges
@@ -4424,6 +4447,20 @@ export function registerRoutes(app: Express): void {
           now,
           prev.id
         );
+      }
+
+      if (shouldPublishPreviousWinners) {
+        const unpublishedEnded = await db.all<{ id: number }>(
+          `SELECT id FROM reward_challenges
+           WHERE status = 'ended' AND COALESCE(winners_published, 0) = 0 AND id != ?`,
+          challengeId
+        );
+        for (const prevEnded of unpublishedEnded) {
+          await publishChallengeWinners({
+            challengeId: prevEnded.id,
+            publishedByLabel: req.auth!.label,
+          }).catch(() => undefined);
+        }
       }
 
       // Compute fresh ends_at starting at publish moment if duration_days/hours were used
@@ -4487,6 +4524,32 @@ export function registerRoutes(app: Express): void {
       broadcastCommunityEvent('rewards:updated', { action: 'published', challengeId });
       broadcastCommunityEvent('platform:data_changed', { reason: 'challenge_published', challengeId });
       res.json({ ok: true, challengeId, endsAt: finalEndsAt });
+    })
+  );
+
+  app.post(
+    '/api/admin/rewards/challenges/:id/publish-winners',
+    authenticate,
+    requireRoles('team', 'sheikh'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const challengeId = Number(req.params.id);
+      if (!Number.isFinite(challengeId) || challengeId <= 0) {
+        res.status(400).json({ error: 'معرف التحدي غير صالح.' });
+        return;
+      }
+      try {
+        const result = await publishChallengeWinners({
+          challengeId,
+          publishedByLabel: req.auth!.label,
+        });
+        res.json(result);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'CHALLENGE_NOT_FOUND') {
+          res.status(404).json({ error: 'التحدي غير موجود.' });
+          return;
+        }
+        throw err;
+      }
     })
   );
 
@@ -4659,19 +4722,34 @@ export function registerRoutes(app: Express): void {
       if (endNow === true) {
         await runWeightedRewardDraw({
           challengeId: targetChallenge?.id ?? null,
-          drawnByLabel: `${req.auth!.label} (إنهاء التحدي وإجراء السحب)`,
+          drawnByLabel: `${req.auth!.label} (إنهاء التحدي والسحب التلقائي)`,
           forceRedraw: false,
+          notifyWinners: false,
         });
         if (targetChallenge) {
           await db.run(
             `UPDATE reward_challenges
-             SET status = 'ended', drawn_at = COALESCE(drawn_at, ?), updated_at = ?
+             SET status = 'ended',
+                 drawn_at = COALESCE(drawn_at, ?),
+                 winners_published = COALESCE(winners_published, 0),
+                 updated_at = ?
              WHERE id = ?`,
             now,
             now,
             targetChallenge.id
           );
         }
+      } else if (targetChallenge && targetChallenge.status === 'ended') {
+        await db.run(
+          `UPDATE reward_challenges
+           SET status = 'active',
+               winners_published = CASE WHEN ? = 1 THEN 0 ELSE winners_published END,
+               updated_at = ?
+           WHERE id = ?`,
+          resetWinners === true ? 1 : 0,
+          now,
+          targetChallenge.id
+        );
       }
       invalidatePlatformFlagsCache();
       await logAudit({
@@ -4681,9 +4759,10 @@ export function registerRoutes(app: Express): void {
         action: 'rewards_challenge_duration_updated',
         targetType: 'platform_settings',
         targetId: targetChallenge?.id ?? 1,
-        details: endNow === true ? 'إنهاء تحدي الجوائز وإعلان الفائزين' : `تحديد نهاية تحدي الجوائز إلى ${nextEndAt}`,
+        details: endNow === true ? 'إنهاء تحدي الجوائز وإجراء السحب التلقائي (بانتظار نشر الفائزين)' : `تحديد نهاية تحدي الجوائز إلى ${nextEndAt}`,
       });
       broadcastCommunityEvent('rewards:updated', { action: 'duration_updated' });
+      broadcastCommunityEvent('platform:data_changed', { reason: 'challenge_duration_updated' });
       res.json({ ok: true, rewards_challenge_end_at: nextEndAt });
     })
   );
@@ -4696,11 +4775,29 @@ export function registerRoutes(app: Express): void {
       const rewardId = req.body?.rewardId ? Number(req.body.rewardId) : null;
       const challengeId = req.body?.challengeId ? Number(req.body.challengeId) : null;
       const forceRedraw = Boolean(req.body?.redraw);
+      let isWinnersPublished = false;
+      if (challengeId) {
+        const chRow = await db.get<{ winners_published: number }>(
+          'SELECT winners_published FROM reward_challenges WHERE id = ?',
+          challengeId
+        );
+        isWinnersPublished = Number(chRow?.winners_published || 0) === 1;
+      } else if (rewardId) {
+        const rwRow = await db.get<{ winners_published: number | null }>(
+          `SELECT rc.winners_published
+           FROM rewards r
+           LEFT JOIN reward_challenges rc ON rc.id = r.challenge_id
+           WHERE r.id = ?`,
+          rewardId
+        );
+        isWinnersPublished = Number(rwRow?.winners_published || 0) === 1;
+      }
       const drawn = await runWeightedRewardDraw({
         rewardId,
         challengeId,
         drawnByLabel: req.auth!.label,
         forceRedraw,
+        notifyWinners: isWinnersPublished,
       });
       await logAudit({
         actorType: req.auth!.role,

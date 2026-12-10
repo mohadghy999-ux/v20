@@ -14,6 +14,9 @@ export interface RewardChallengeRow {
   published_by: string | null;
   published_at: string | null;
   drawn_at: string | null;
+  winners_published?: number;
+  winners_published_at?: string | null;
+  winners_published_by?: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -63,7 +66,9 @@ export async function runWeightedRewardDraw(options: {
   challengeId?: number | null;
   drawnByLabel: string;
   forceRedraw?: boolean;
+  notifyWinners?: boolean;
 }): Promise<DrawnRewardResult[]> {
+  const shouldNotify = options.notifyWinners !== false;
   let rewards: Array<{ id: number; challenge_id: number | null; title: string; stock: number }> = [];
 
   if (options.rewardId) {
@@ -196,14 +201,16 @@ export async function runWeightedRewardDraw(options: {
       }
     });
 
-    for (const w of chosenWinners) {
-      await createNotification({
-        userId: w.studentId,
-        targetRole: 'student',
-        title: `🎉 مبارك! فزت بهدية: ${rw.title}`,
-        body: `أسفر السحب العشوائي بعد انتهاء المدة عن فوزك بهدية "${rw.title}" (${w.chancesCount} فرصة من أصل ${w.totalPoolChances}).`,
-        type: 'success',
-      }).catch(() => undefined);
+    if (shouldNotify) {
+      for (const w of chosenWinners) {
+        await createNotification({
+          userId: w.studentId,
+          targetRole: 'student',
+          title: `🎉 مبارك! فزت بهدية: ${rw.title}`,
+          body: `أسفر السحب العشوائي عن فوزك بهدية "${rw.title}" (${w.chancesCount} فرصة من أصل ${w.totalPoolChances}).`,
+          type: 'success',
+        }).catch(() => undefined);
+      }
     }
 
     drawnResults.push({
@@ -241,12 +248,14 @@ export async function ensureExpiredChallengesDrawn(): Promise<boolean> {
         challengeId: ch.id,
         drawnByLabel: 'السحب العشوائي التلقائي عند انتهاء المدة',
         forceRedraw: false,
+        notifyWinners: false,
       }).catch(() => []);
 
       await db.run(
         `UPDATE reward_challenges
          SET status = 'ended',
              drawn_at = COALESCE(drawn_at, ?),
+             winners_published = COALESCE(winners_published, 0),
              updated_at = ?
          WHERE id = ? AND status = 'active'`,
         nowIso,
@@ -264,7 +273,7 @@ export async function ensureExpiredChallengesDrawn(): Promise<boolean> {
           action: 'challenge_auto_drawn',
           targetType: 'reward_challenge',
           targetId: ch.id,
-          details: `انتهى "${ch.title}" وتم إعلان الفائزين تلقائياً: ${winnerSummary}`,
+          details: `انتهى "${ch.title}" وتم السحب العشوائي التلقائي (بانتظار نشر الفائزين): ${winnerSummary}`,
         }).catch(() => undefined);
       }
       changed = true;
@@ -280,6 +289,7 @@ export async function ensureExpiredChallengesDrawn(): Promise<boolean> {
         const drawn = await runWeightedRewardDraw({
           drawnByLabel: 'السحب العشوائي التلقائي عند انتهاء المدة',
           forceRedraw: false,
+          notifyWinners: false,
         }).catch(() => []);
         if (drawn.length > 0) {
           changed = true;
@@ -289,6 +299,7 @@ export async function ensureExpiredChallengesDrawn(): Promise<boolean> {
 
     if (changed) {
       broadcastCommunityEvent('rewards:updated', { action: 'auto_drawn' });
+      broadcastCommunityEvent('platform:data_changed', { reason: 'challenge_ended_auto_drawn' });
     }
     return changed;
   })().finally(() => {
@@ -296,6 +307,97 @@ export async function ensureExpiredChallengesDrawn(): Promise<boolean> {
   });
 
   return inFlightAutoDraw;
+}
+
+export async function publishChallengeWinners(options: {
+  challengeId: number;
+  publishedByLabel: string;
+}): Promise<{
+  ok: boolean;
+  challengeId: number;
+  winnersCount: number;
+  alreadyPublished: boolean;
+}> {
+  const ch = await db.get<RewardChallengeRow>(
+    'SELECT * FROM reward_challenges WHERE id = ?',
+    options.challengeId
+  );
+  if (!ch) {
+    throw new Error('CHALLENGE_NOT_FOUND');
+  }
+
+  const nowIso = new Date().toISOString();
+  const wasAlreadyPublished = Number(ch.winners_published || 0) === 1;
+
+  // Ensure random draw has been executed for every eligible reward in this challenge
+  await runWeightedRewardDraw({
+    challengeId: ch.id,
+    drawnByLabel: `${options.publishedByLabel} (السحب التلقائي قبل النشر)`,
+    forceRedraw: false,
+    notifyWinners: false,
+  });
+
+  await db.run(
+    `UPDATE reward_challenges
+     SET status = 'ended',
+         ends_at = CASE WHEN ends_at IS NULL OR ends_at > ? THEN ? ELSE ends_at END,
+         drawn_at = COALESCE(drawn_at, ?),
+         winners_published = 1,
+         winners_published_at = COALESCE(winners_published_at, ?),
+         winners_published_by = COALESCE(winners_published_by, ?),
+         updated_at = ?
+     WHERE id = ?`,
+    nowIso,
+    nowIso,
+    nowIso,
+    nowIso,
+    options.publishedByLabel,
+    nowIso,
+    ch.id
+  );
+
+  const winners = await db.all<{
+    student_id: number;
+    reward_title: string;
+    chances_count: number;
+    total_pool_chances: number;
+  }>(
+    `SELECT student_id, reward_title, chances_count, total_pool_chances
+     FROM reward_winners
+     WHERE challenge_id = ?`,
+    ch.id
+  );
+
+  if (!wasAlreadyPublished) {
+    for (const w of winners) {
+      await createNotification({
+        userId: Number(w.student_id),
+        targetRole: 'student',
+        title: `🎉 مبارك! فزت بهدية: ${w.reward_title}`,
+        body: `تم إعلان نتائج "${ch.title}"! أسفر السحب العشوائي عن فوزك بهدية "${w.reward_title}" (${w.chances_count} فرصة من أصل ${w.total_pool_chances}).`,
+        type: 'success',
+      }).catch(() => undefined);
+    }
+
+    await logAudit({
+      actorType: 'system',
+      actorLabel: options.publishedByLabel,
+      action: 'reward_challenge_winners_published',
+      targetType: 'reward_challenge',
+      targetId: ch.id,
+      details: `نشر نتائج الفائزين في "${ch.title}" (${winners.length} فائز)`,
+    }).catch(() => undefined);
+  }
+
+  broadcastCommunityEvent('rewards:updated', { action: 'winners_published', challengeId: ch.id });
+  broadcastCommunityEvent('platform:data_changed', { reason: 'challenge_winners_published', challengeId: ch.id });
+
+  return {
+    ok: true,
+    challengeId: ch.id,
+    winnersCount: winners.length,
+    alreadyPublished: wasAlreadyPublished,
+  };
 }
 
 export interface PreviousChallengeRewardWinner {
@@ -321,6 +423,9 @@ export interface PreviousChallengeSummary {
   published_by: string | null;
   published_at: string | null;
   drawn_at: string | null;
+  winners_published: number;
+  winners_published_at: string | null;
+  winners_published_by: string | null;
   totalPrizes: number;
   totalWinners: number;
   rewards: Array<{
@@ -336,15 +441,21 @@ export interface PreviousChallengeSummary {
 }
 
 export async function getPreviousChallengesPayload(
-  currentStudentId: number | null = null
+  currentStudentId: number | null = null,
+  options?: { includeUnpublished?: boolean }
 ): Promise<PreviousChallengeSummary[]> {
   await ensureExpiredChallengesDrawn();
+
+  const includeUnpublished = Boolean(options?.includeUnpublished);
+  const whereClause = includeUnpublished
+    ? `WHERE status = 'ended'`
+    : `WHERE status = 'ended' AND COALESCE(winners_published, 0) = 1`;
 
   const [endedChallenges, allRewards, allWinners] = await Promise.all([
     db.all<RewardChallengeRow>(
       `SELECT * FROM reward_challenges
-       WHERE status = 'ended'
-       ORDER BY COALESCE(drawn_at, ends_at, updated_at, created_at) DESC, id DESC`
+       ${whereClause}
+       ORDER BY COALESCE(winners_published_at, drawn_at, ends_at, updated_at, created_at) DESC, id DESC`
     ),
     db.all<Record<string, unknown>>(
       `SELECT * FROM rewards WHERE is_active = 1 ORDER BY points_cost ASC, id ASC`
@@ -423,6 +534,9 @@ export async function getPreviousChallengesPayload(
       published_by: ch.published_by,
       published_at: ch.published_at,
       drawn_at: ch.drawn_at,
+      winners_published: Number(ch.winners_published || 0),
+      winners_published_at: ch.winners_published_at || null,
+      winners_published_by: ch.winners_published_by || null,
       totalPrizes: mappedRewards.length,
       totalWinners,
       rewards: mappedRewards,

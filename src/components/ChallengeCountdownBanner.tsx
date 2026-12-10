@@ -5,6 +5,8 @@ interface ChallengeCountdownBannerProps {
   endsAt?: string | null;
   challengeTitle?: string | null;
   challengeStatus?: 'draft' | 'active' | 'ended' | null;
+  winnersPublished?: boolean;
+  isAdminView?: boolean;
   onExpired?: () => void;
 }
 
@@ -12,6 +14,8 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
   endsAt,
   challengeTitle,
   challengeStatus,
+  winnersPublished = false,
+  isAdminView = false,
   onExpired,
 }) => {
   const endMs = endsAt ? Date.parse(endsAt) : NaN;
@@ -58,6 +62,22 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
   const cMins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
   const cSecs = String(totalSec % 60).padStart(2, '0');
 
+  const bannerGradient = challengeExpired
+    ? winnersPublished
+      ? 'bg-gradient-to-l from-emerald-600 via-teal-600 to-cyan-600'
+      : 'bg-gradient-to-l from-slate-700 via-indigo-700 to-slate-800'
+    : 'bg-gradient-to-l from-[#FB923C] via-[#F97316] to-[#DC2626]';
+
+  const statusHeading = challengeExpired
+    ? winnersPublished
+      ? 'انتهى التحدي وتم نشر النتائج — مبروك للفائزين'
+      : isAdminView
+      ? 'انتهى التحدي — تم السحب العشوائي التلقائي (بانتظار نشر الفائزين)'
+      : 'انتهى التحدي، ستظهر النتائج فيما بعد'
+    : hasChallengeTimer
+    ? 'الوقت الباقي لنهاية التحدي'
+    : 'تحدي الجوائز والمكافآت';
+
   return (
     <div className="flex flex-col items-center pt-1">
       <div className="flex w-44 justify-between px-4">
@@ -65,11 +85,7 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
         <span className="h-4 w-1 rounded-full bg-gradient-to-b from-amber-300 to-rose-400" />
       </div>
       <div
-        className={`animate-hanging-sway relative w-full max-w-[420px] rounded-[24px] px-5 py-4 text-white shadow-[0_18px_36px_-12px_rgba(234,88,12,0.48)] ${
-          challengeExpired
-            ? 'bg-gradient-to-l from-emerald-600 via-teal-600 to-cyan-600'
-            : 'bg-gradient-to-l from-[#FB923C] via-[#F97316] to-[#DC2626]'
-        }`}
+        className={`animate-hanging-sway relative w-full max-w-[440px] rounded-[24px] px-5 py-4 text-white shadow-[0_18px_36px_-12px_rgba(234,88,12,0.42)] ${bannerGradient}`}
       >
         {challengeTitle && (
           <div className="mb-1.5 text-center">
@@ -78,15 +94,9 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
             </span>
           </div>
         )}
-        <div className="mb-3 flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold tracking-wide">
-          <Hourglass className="h-4 w-4 animate-float-slow" />
-          <span>
-            {challengeExpired
-              ? 'انتهى التحدي وتم سحب الفائزين عشوائياً'
-              : hasChallengeTimer
-              ? 'الوقت الباقي لنهاية التحدي'
-              : 'تحدي الجوائز والمكافآت'}
-          </span>
+        <div className="mb-3 flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold tracking-wide text-center">
+          <Hourglass className="h-4 w-4 shrink-0 animate-float-slow" />
+          <span>{statusHeading}</span>
         </div>
         <div className="flex items-center justify-center gap-2 font-mono-num" dir="ltr">
           {[

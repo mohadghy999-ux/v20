@@ -645,6 +645,9 @@ const SQLITE_SCHEMA_SQL = `
     published_by TEXT,
     published_at TEXT,
     drawn_at TEXT,
+    winners_published INTEGER NOT NULL DEFAULT 0,
+    winners_published_at TEXT,
+    winners_published_by TEXT,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -1137,6 +1140,9 @@ const POSTGRES_SCHEMA_SQL = `
     published_by TEXT,
     published_at TEXT,
     drawn_at TEXT,
+    winners_published INTEGER NOT NULL DEFAULT 0,
+    winners_published_at TEXT,
+    winners_published_by TEXT,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -1401,6 +1407,22 @@ export async function initDatabase(): Promise<void> {
         ALTER TABLE reward_winners ADD COLUMN IF NOT EXISTS challenge_id INTEGER REFERENCES reward_challenges(id) ON DELETE SET NULL;
         ALTER TABLE reward_winners ADD COLUMN IF NOT EXISTS group_name TEXT;
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS rewards_challenge_end_at TEXT;
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_name = 'reward_challenges' AND column_name = 'winners_published'
+          ) THEN
+            ALTER TABLE reward_challenges ADD COLUMN winners_published INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE reward_challenges ADD COLUMN winners_published_at TEXT;
+            ALTER TABLE reward_challenges ADD COLUMN winners_published_by TEXT;
+            UPDATE reward_challenges
+            SET winners_published = 1,
+                winners_published_at = COALESCE(drawn_at, updated_at),
+                winners_published_by = 'إدارة المنصة'
+            WHERE status = 'ended' AND drawn_at IS NOT NULL;
+          END IF;
+        END $$;
         ALTER TABLE student_device_profiles ADD COLUMN IF NOT EXISTS team_linked INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE student_device_profiles ADD COLUMN IF NOT EXISTS team_linked_at TEXT;
         ALTER TABLE student_device_profiles ADD COLUMN IF NOT EXISTS team_last_switched_at TEXT;
@@ -1634,6 +1656,19 @@ export async function initDatabase(): Promise<void> {
   const psCols = await db.all<{ name: string }>(`PRAGMA table_info(platform_settings)`);
   if (!psCols.some((c) => c.name === 'rewards_challenge_end_at')) {
     await db.exec(`ALTER TABLE platform_settings ADD COLUMN rewards_challenge_end_at TEXT;`);
+  }
+  const challengeCols = await db.all<{ name: string }>(`PRAGMA table_info(reward_challenges)`);
+  if (!challengeCols.some((c) => c.name === 'winners_published')) {
+    await db.exec(`ALTER TABLE reward_challenges ADD COLUMN winners_published INTEGER NOT NULL DEFAULT 0;`);
+    await db.exec(`ALTER TABLE reward_challenges ADD COLUMN winners_published_at TEXT;`);
+    await db.exec(`ALTER TABLE reward_challenges ADD COLUMN winners_published_by TEXT;`);
+    await db.run(
+      `UPDATE reward_challenges
+       SET winners_published = 1,
+           winners_published_at = COALESCE(drawn_at, updated_at),
+           winners_published_by = 'إدارة المنصة'
+       WHERE status = 'ended' AND drawn_at IS NOT NULL`
+    );
   }
   const deviceProfileCols = await db.all<{ name: string }>(`PRAGMA table_info(student_device_profiles)`);
   if (!deviceProfileCols.some((c) => c.name === 'team_linked')) {

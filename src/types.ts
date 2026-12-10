@@ -306,6 +306,9 @@ export interface RewardChallenge {
   published_by: string | null;
   published_at: string | null;
   drawn_at: string | null;
+  winners_published?: number;
+  winners_published_at?: string | null;
+  winners_published_by?: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;

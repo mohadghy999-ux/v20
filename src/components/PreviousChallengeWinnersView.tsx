@@ -6,15 +6,20 @@ import { formatArabicDateTime } from '../lib/api';
 interface PreviousChallengeCtaButtonProps {
   onClick: () => void;
   count?: number;
+  label?: string;
 }
 
-export const PreviousChallengeCtaButton: React.FC<PreviousChallengeCtaButtonProps> = ({ onClick, count }) => (
+export const PreviousChallengeCtaButton: React.FC<PreviousChallengeCtaButtonProps> = ({
+  onClick,
+  count,
+  label = 'إظهار الفائزين في التحدي السابق',
+}) => (
   <button
     type="button"
     onClick={onClick}
     className="el-btn-press group relative w-full flex items-center justify-center gap-3 rounded-full bg-gradient-to-l from-[#1E40AF] via-[#1D4ED8] to-[#2563EB] px-6 py-4 text-sm sm:text-base font-extrabold text-white shadow-[0_14px_32px_-10px_rgba(29,78,216,0.58)] hover:brightness-110 cursor-pointer"
   >
-    <span className="whitespace-nowrap">نتيجة التحدي السابق</span>
+    <span className="whitespace-nowrap">{label}</span>
     {typeof count === 'number' && count > 1 && (
       <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-mono-num text-sky-100">
         {count} تحديات

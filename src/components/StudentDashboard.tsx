@@ -9,6 +9,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Coins,
   Copy,
   Crown,
@@ -1426,30 +1427,32 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 const endMs = challengeEndAt ? Date.parse(challengeEndAt) : NaN;
                 const hasChallengeTimer = Number.isFinite(endMs);
                 const challengeExpired =
-                  data.activeChallenge?.status === 'ended' || (hasChallengeTimer && Date.now() >= endMs);
-
-                const allWinners = data.rewards.flatMap((rw) =>
-                  (rw.winners || []).map((w) => ({
-                    ...w,
-                    rewardId: rw.id,
-                    rewardTitle: rw.title,
-                  }))
-                );
+                  !data.activeChallenge ||
+                  data.activeChallenge?.status === 'ended' ||
+                  (hasChallengeTimer && Date.now() >= endMs);
+                const winnersPublished = Boolean(data.activeChallenge?.winners_published);
 
                 return (
                   <div className="mx-auto max-w-4xl space-y-6 pb-8">
                     {/* Isolated Hanging Challenge Countdown Banner (no full-dashboard 1s re-renders) */}
-                    <ChallengeCountdownBanner
-                      endsAt={challengeEndAt}
-                      challengeTitle={data.activeChallenge?.title}
-                      challengeStatus={data.activeChallenge?.status}
-                      onExpired={() => void loadDashboard()}
-                    />
+                    {data.activeChallenge && (
+                      <ChallengeCountdownBanner
+                        endsAt={challengeEndAt}
+                        challengeTitle={data.activeChallenge?.title}
+                        challengeStatus={data.activeChallenge?.status}
+                        winnersPublished={winnersPublished}
+                        onExpired={() => void loadDashboard()}
+                      />
+                    )}
 
                     {/* Subtitle & Points Summary */}
                     <div className="text-center space-y-2.5">
                       <p className="text-xs sm:text-sm font-extrabold text-slate-700">
-                        اختار الجايزة اللي نفسك فيها واضغط «استخدم فرصة» - كل فرصة بتزوّد احتمال إنك تكون الكسبان.
+                        {challengeExpired
+                          ? winnersPublished
+                            ? 'تم نشر نتائج التحدي! يمكنك استعراض أسماء الفائزين والجوائز أدناه.'
+                            : 'انتهى التحدي الحالي وتم إغلاق الجوائز، وستظهر النتائج فور نشرها من الإدارة.'
+                          : 'اختار الجايزة اللي نفسك فيها واضغط «استخدم فرصة» - كل فرصة بتزوّد احتمال إنك تكون الكسبان.'}
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2">
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3.5 py-1 text-xs font-extrabold text-amber-900 shadow-2xs">
@@ -1467,65 +1470,40 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </div>
                     </div>
 
-                    {/* Winners Board Banner when draw results exist */}
-                    {allWinners.length > 0 && (
-                      <div className="animate-pop-in rounded-[24px] border border-amber-200 bg-gradient-to-l from-amber-50 via-white to-emerald-50 p-5 shadow-[0_10px_28px_-12px_rgba(245,158,11,0.3)] space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
-                              <Crown className="h-5 w-5" />
-                            </div>
-                            <div>
-                              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                                لوحة الفائزين بالجوائز (بعد السحب العشوائي)
-                              </h3>
-                              <p className="text-[11px] text-slate-500">
-                                تم اختيار الفائزين عشوائياً حسب عدد الفرص التي استخدمها كل طالب
-                              </p>
-                            </div>
+                    {/* Ended challenge state: all prizes disappear, show waiting message OR published winners notice */}
+                    {challengeExpired ? (
+                      data.activeChallenge && !winnersPublished ? (
+                        <div className="animate-pop-in rounded-[26px] border border-indigo-200 bg-gradient-to-b from-indigo-50/70 via-white to-sky-50/40 p-8 sm:p-10 text-center shadow-[0_12px_32px_-12px_rgba(30,64,175,0.16)] space-y-3">
+                          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-700">
+                            <Clock className="h-7 w-7" />
                           </div>
-                          <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800 font-mono-num">
-                            {allWinners.length} فائز
-                          </span>
+                          <h3 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                            انتهى التحدي، ستظهر النتائج فيما بعد
+                          </h3>
+                          <p className="mx-auto max-w-md text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            تم إغلاق التحدي وإخفاء جميع جوائزه تلقائياً، وتم إجراء السحب العشوائي في الخلفية. سيقوم فضيلة الشيخ أو فريق العمل بنشر أسماء الفائزين قريباً بإذن الله.
+                          </p>
                         </div>
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                          {allWinners.map((w, i) => (
-                            <div
-                              key={`${w.rewardId}-${w.studentId}-${i}`}
-                              className={`flex items-center justify-between gap-3 rounded-2xl border bg-white px-4 py-3 shadow-2xs ${
-                                w.isSelf ? 'border-amber-400 ring-1 ring-amber-300' : 'border-amber-200/80'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-                                  <Trophy className="h-4 w-4 text-amber-500 shrink-0" />
-                                  <span className="truncate">
-                                    {w.studentName}
-                                    {w.isSelf ? ' (أنت 🎉)' : ''}
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 text-xs font-bold text-[#0086BA] truncate">
-                                  فاز بـ: {w.rewardTitle}
-                                </div>
-                                {w.groupName && (
-                                  <div className="mt-0.5 text-[11px] text-slate-500 truncate">
-                                    {w.groupName}
-                                  </div>
-                                )}
-                              </div>
-                              <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] font-bold text-amber-800 whitespace-nowrap font-mono-num">
-                                {w.chancesCount} / {w.totalPoolChances} فرصة
-                              </span>
-                            </div>
-                          ))}
+                      ) : data.activeChallenge && winnersPublished ? (
+                        <div className="animate-pop-in rounded-[26px] border border-emerald-200 bg-gradient-to-b from-emerald-50/80 via-white to-amber-50/40 p-7 sm:p-9 text-center shadow-[0_12px_32px_-12px_rgba(5,150,105,0.18)] space-y-3">
+                          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-600">
+                            <Trophy className="h-7 w-7" />
+                          </div>
+                          <h3 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                            انتهى التحدي وتم نشر الفائزين!
+                          </h3>
+                          <p className="mx-auto max-w-md text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            مبارك لجميع الطلاب الفائزين في تحدي «{data.activeChallenge.title}». اضغط الزر بالأسفل لإظهار قائمة الفائزين الكاملة.
+                          </p>
                         </div>
-                      </div>
-                    )}
-
-                    {/* Rewards Cards List (Wide Horizontal Cards matching El-Khetta) */}
-                    {data.rewards.length === 0 ? (
+                      ) : (
+                        <div className="rounded-3xl border border-slate-100 bg-white p-10 text-center text-sm text-slate-500 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.06)]">
+                          لا يوجد تحدي نشط حالياً. سيتم عرض التحدي الجديد وجوائزه هنا فور نشره من فضيلة الشيخ أو فريق العمل.
+                        </div>
+                      )
+                    ) : data.rewards.length === 0 ? (
                       <div className="rounded-3xl border border-slate-100 bg-white p-10 text-center text-sm text-slate-500 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.06)]">
-                        لا توجد جوائز مضافة حالياً. سيتم عرض الجوائز هنا فور إضافتها من فضيلة الشيخ.
+                        لا توجد جوائز مضافة في هذا التحدي حالياً.
                       </div>
                     ) : (
                       <div className="space-y-4">
@@ -1741,22 +1719,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                     </div>
                                   )}
 
-                                  {/* Winner Strip on the Card after random draw */}
-                                  {rw.winners && rw.winners.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs font-extrabold text-amber-950">
-                                      <Crown className="h-4 w-4 text-amber-600 shrink-0" />
-                                      <span>الفائز بعد الراندوم:</span>
-                                      {rw.winners.map((w) => (
-                                        <span
-                                          key={w.studentId}
-                                          className="rounded-full bg-white border border-amber-200 px-2.5 py-0.5 text-emerald-800"
-                                        >
-                                          {w.studentName} ({w.chancesCount}/{w.totalPoolChances} فرصة)
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
-
                                   {/* Full-width Olive CTA Pill */}
                                   <button
                                     type="button"
@@ -1778,9 +1740,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </div>
                     )}
 
-                    {/* Bottom Full-Width "نتيجة التحدي السابق" Button (matching Screenshot 1) */}
-                    {(previousChallengesList.length > 0 || Boolean(data.activeChallenge)) && (
+                    {/* Bottom Full-Width "إظهار الفائزين في التحدي السابق" Button (only when published winners exist) */}
+                    {previousChallengesList.length > 0 && (
                       <PreviousChallengeCtaButton
+                        label="إظهار الفائزين في التحدي السابق"
                         onClick={() => {
                           setShowPreviousChallengePage(true);
                           window.scrollTo({ top: 0, behavior: 'smooth' });
