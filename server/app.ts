@@ -202,7 +202,9 @@ export function createApiApp(): Express {
         target: {
           namespace: 'android_app',
           package_name: 'app.vercel.v20_rouge_nine.twa',
-          sha256_cert_fingerprints: ['ضع_هنا_بصمة_SHA256'],
+          sha256_cert_fingerprints: [
+            '8D:B2:96:D0:B9:2B:4A:53:DC:A7:3D:05:5B:16:BB:15:85:55:D8:17:CD:BA:FB:66:A0:4C:5F:8C:9B:B7:99:3F',
+          ],
         },
       },
     ]);
