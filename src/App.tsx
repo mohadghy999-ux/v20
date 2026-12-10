@@ -26,6 +26,9 @@ const AdminDashboard = lazy(() =>
 const MaintenanceLockScreen = lazy(() =>
   import('./components/MaintenanceLockScreen').then((m) => ({ default: m.MaintenanceLockScreen }))
 );
+const PrivacyPolicyPage = lazy(() =>
+  import('./components/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage }))
+);
 
 const BOOTSTRAP_CACHE_KEY = 'dar_bootstrap_cache_v1';
 const SESSION_HINT_KEY = 'dar_session_hint_v1';
@@ -101,6 +104,27 @@ export default function App() {
   );
   const [deviceAccounts, setDeviceAccounts] = useState<DeviceAccount[]>([]);
   const authEpochRef = useRef(0);
+  const [pathname, setPathname] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPathname(window.location.pathname);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateToPath = useCallback((targetPath: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setPathname(targetPath);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const isPrivacyPolicyRoute = pathname.replace(/\/+$/, '') === '/privacy-policy';
 
   const loadBootstrap = useCallback(async () => {
     setBootstrapError(null);
@@ -591,6 +615,27 @@ export default function App() {
     setAuthNotice('اختر نوع الحساب الذي تريد إضافته أو تسجيل الدخول إليه (طالب، معلم، شيخ، أو فريق العمل).');
   };
 
+  if (isPrivacyPolicyRoute) {
+    return (
+      <>
+        <Suspense
+          fallback={
+            <div className="min-h-screen calm-ambient-bg flex items-center justify-center px-4 text-sm text-slate-600" dir="rtl">
+              <span>جاري تحميل سياسة الخصوصية...</span>
+            </div>
+          }
+        >
+          <PrivacyPolicyPage
+            academyName={bootstrap?.academyName}
+            hasActiveSession={Boolean(session)}
+            onNavigateHome={() => navigateToPath('/')}
+          />
+        </Suspense>
+        <OfflineBanner />
+      </>
+    );
+  }
+
   if (!bootstrap || !sessionVerified) {
     return (
       <div className="min-h-screen calm-ambient-bg flex items-center justify-center px-4 text-sm text-slate-700" dir="rtl">
@@ -655,6 +700,7 @@ export default function App() {
             onRefreshDeviceAccounts={initDeviceProfile}
             onRemoveDeviceAccount={handleRemoveDeviceAccount}
             onRefreshBootstrap={loadBootstrap}
+            onOpenPrivacyPolicy={() => navigateToPath('/privacy-policy')}
           />
         ) : session.role === 'student' || session.impersonation ? (
           <StudentDashboard

@@ -42,6 +42,7 @@ interface AuthPortalProps {
   onRefreshDeviceAccounts?: () => Promise<unknown>;
   onRemoveDeviceAccount?: (studentId: number) => Promise<void>;
   onRefreshBootstrap: () => void;
+  onOpenPrivacyPolicy?: () => void;
 }
 
 export const AuthPortal: React.FC<AuthPortalProps> = ({
@@ -55,6 +56,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   onRefreshDeviceAccounts,
   onRemoveDeviceAccount,
   onRefreshBootstrap,
+  onOpenPrivacyPolicy,
 }) => {
   const [selectedRole, setSelectedRole] = useState<SelectedRole>('student');
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -1355,6 +1357,24 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
         </section>
       </main>
+      <footer className="w-full border-t border-slate-200/70 bg-white/70 px-5 py-4 sm:px-8">
+        <div className="mx-auto flex max-w-6xl flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <span>{bootstrap.academyName || 'منصة مكتب الشيخ محمد عمارة السعدني لتحفيظ القرآن الكريم'}</span>
+          <a
+            href="/privacy-policy"
+            onClick={(e) => {
+              if (onOpenPrivacyPolicy && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                onOpenPrivacyPolicy();
+              }
+            }}
+            className="inline-flex items-center gap-1.5 font-bold text-[#0086BA] hover:text-[#006A94] hover:underline transition"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>سياسة الخصوصية</span>
+          </a>
+        </div>
+      </footer>
       {showTourVideo && (
         <Suspense fallback={null}>
           <PlatformTourVideoModal
