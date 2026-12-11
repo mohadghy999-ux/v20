@@ -59,6 +59,7 @@ import {
   type WirdGradeChoice,
 } from '../lib/wirdScoring';
 import type {
+  AcademyScheduleStatus,
   AuthSession,
   AuthUser,
   DeviceAccount,
@@ -72,6 +73,7 @@ import type {
 import { PWAInstallButton } from './PWAInstallButton';
 import { ChallengeCountdownBanner } from './ChallengeCountdownBanner';
 import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './PreviousChallengeWinnersView';
+import { TopBarClock } from './TopBarClock';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -103,6 +105,37 @@ function getClientAcademyDateCairo(): string {
     month: '2-digit',
     day: '2-digit',
   }).format(shifted);
+}
+
+const ADMIN_WEEK_DAYS = [
+  { value: 6, label: 'السبت' },
+  { value: 0, label: 'الأحد' },
+  { value: 1, label: 'الإثنين' },
+  { value: 2, label: 'الثلاثاء' },
+  { value: 3, label: 'الأربعاء' },
+  { value: 4, label: 'الخميس' },
+  { value: 5, label: 'الجمعة' },
+] as const;
+
+function parseWeekDaysDraft(raw: unknown): number[] {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))
+    ).sort((a, b) => a - b);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    return Array.from(
+      new Set(
+        trimmed
+          .split(',')
+          .map((p) => Number(p.trim()))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      )
+    ).sort((a, b) => a - b);
+  }
+  return [];
 }
 
 interface AdminDashboardProps {
@@ -204,6 +237,7 @@ interface AdminOverviewData {
   }>;
   settings: PlatformSettings;
   holidays: Array<{ id: number; holiday_date: string; title: string }>;
+  scheduleStatus?: AcademyScheduleStatus;
   activeChallenge?: RewardChallenge | null;
   draftChallenge?: RewardChallenge | null;
   draftRewards?: AdminOverviewData['rewards'];
@@ -539,6 +573,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   >([]);
   const [nextWirdInputs, setNextWirdInputs] = useState<Record<number, { contentTitle: string; targetDate: string }>>({});
   const [sessionGrades, setSessionGrades] = useState<Record<number, WirdGradeChoice>>({});
+  const [sessionFlawless, setSessionFlawless] = useState<Record<number, boolean>>({});
+  const [flawlessLoadingId, setFlawlessLoadingId] = useState<number | null>(null);
   const [savingWirdSession, setSavingWirdSession] = useState(false);
   const [quickAttLoadingId, setQuickAttLoadingId] = useState<number | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
@@ -1049,6 +1085,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setWirdNotice(null);
     setWirdError(null);
     setSessionGrades({});
+    setSessionFlawless({});
     setNextWirdInputs({});
     const tomorrow = getTomorrowDateStr(data?.stats.todayCairo);
     setWirdDraftItems([
@@ -1136,10 +1173,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (prev[wirdId] === grade) {
         const next = { ...prev };
         delete next[wirdId];
+        setSessionFlawless((flPrev) => {
+          const flNext = { ...flPrev };
+          delete flNext[wirdId];
+          return flNext;
+        });
         return next;
+      }
+      if (grade === 'إعادة') {
+        setSessionFlawless((flPrev) => {
+          if (!flPrev[wirdId]) return flPrev;
+          const flNext = { ...flPrev };
+          delete flNext[wirdId];
+          return flNext;
+        });
       }
       return { ...prev, [wirdId]: grade };
     });
+  };
+
+  const handleToggleSessionFlawless = (wirdId: number) => {
+    if (isTeacher) return;
+    setSessionFlawless((prev) => {
+      const nextActive = !prev[wirdId];
+      if (nextActive) {
+        setSessionGrades((gPrev) => {
+          if (!gPrev[wirdId] || gPrev[wirdId] === 'إعادة') {
+            return { ...gPrev, [wirdId]: '10' };
+          }
+          return gPrev;
+        });
+      }
+      const next = { ...prev };
+      if (nextActive) {
+        next[wirdId] = true;
+      } else {
+        delete next[wirdId];
+      }
+      return next;
+    });
+  };
+
+  const handleAwardFlawlessOnGradedWird = async (wirdId: number) => {
+    if (isTeacher || !selectedWirdStudent) return;
+    setFlawlessLoadingId(wirdId);
+    setWirdError(null);
+    setWirdNotice(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; bonusPoints: number; message: string }>(
+        `/api/admin/wirds/${wirdId}/flawless`,
+        { method: 'POST' }
+      );
+      setWirdNotice(res.message);
+      await Promise.all([loadStudentWirds(selectedWirdStudent.id), loadOverview(true)]);
+    } catch (err) {
+      setWirdError(err instanceof Error ? err.message : 'تعذر إضافة مكافأة التسميع بدون أخطاء.');
+    } finally {
+      setFlawlessLoadingId(null);
+    }
   };
 
   const handleSaveWirdSession = async () => {
@@ -1148,7 +1239,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const { currentSessionPending } = partitionStudentWirds(studentWirds, todayCairo);
     const items = currentSessionPending
       .filter((w) => sessionGrades[w.id])
-      .map((w) => ({ wirdId: w.id, grade: sessionGrades[w.id] }));
+      .map((w) => ({
+        wirdId: w.id,
+        grade: sessionGrades[w.id],
+        flawless: !isTeacher && sessionGrades[w.id] !== 'إعادة' && Boolean(sessionFlawless[w.id]),
+      }));
 
     if (items.length === 0) {
       setWirdError('يرجى اختيار الدرجة لورد واحد على الأقل قبل حفظ التسميع.');
@@ -1180,6 +1275,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       setWirdNotice(res.promptMessage);
       setSessionGrades((prev) => {
+        const next = { ...prev };
+        for (const it of items) {
+          delete next[it.wirdId];
+        }
+        return next;
+      });
+      setSessionFlawless((prev) => {
         const next = { ...prev };
         for (const it of items) {
           delete next[it.wirdId];
@@ -1759,6 +1861,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <TopBarClock className="hidden xl:inline-flex" />
             <button
               type="button"
               onClick={() => setShowTourVideo(true)}
@@ -1835,6 +1938,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               خروج
             </button>
           </div>
+        </div>
+        <div className="xl:hidden border-t border-slate-100/80 bg-slate-50/75 px-4 py-1 flex items-center justify-center">
+          <TopBarClock compact />
         </div>
       </header>
 
@@ -1961,6 +2067,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
               </div>
             )}
+          {data?.scheduleStatus?.isHolidayToday && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs sm:text-sm font-bold text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {data.scheduleStatus.reasonText ||
+                  `اليوم (${data.scheduleStatus.dayNameAr}) إجازة — لا يوجد تسميع للطلاب اليوم.`}
+              </span>
+              {data.scheduleStatus.weeklyOffDayNames.length > 0 && (
+                <span className="rounded-lg bg-white/80 px-2.5 py-1 text-[11px] font-bold text-amber-900">
+                  الإجازة الأسبوعية: {data.scheduleStatus.weeklyOffDayNames.join('، ')}
+                </span>
+              )}
+            </div>
+          )}
           {notice && (
             <div className="flex items-center justify-between rounded-2xl border border-emerald-100 bg-emerald-50/90 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-900">
               <span>{notice}</span>
@@ -4618,48 +4737,104 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </form>
 
                     {!isTeacher && (
-                      <form onSubmit={handleAddHoliday} className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-                        <h2 className="text-base font-bold text-slate-900">العطلات الرسمية (تُستثنى من الغياب التلقائي)</h2>
-                        <div className="grid grid-cols-2 gap-3">
-                          <input
-                            type="date"
-                            required
-                            value={holidayDate}
-                            onChange={(e) => setHolidayDate(e.target.value)}
-                            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                          />
-                          <input
-                            type="text"
-                            required
-                            placeholder="اسم العطلة"
-                            value={holidayTitle}
-                            onChange={(e) => setHolidayTitle(e.target.value)}
-                            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                          />
+                      <div className="space-y-4">
+                        <form onSubmit={handleAddHoliday} className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+                          <h2 className="text-base font-bold text-slate-900">العطلات الرسمية (تُستثنى من الغياب والتسميع)</h2>
+                          <div className="grid grid-cols-2 gap-3">
+                            <input
+                              type="date"
+                              required
+                              value={holidayDate}
+                              onChange={(e) => setHolidayDate(e.target.value)}
+                              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                            />
+                            <input
+                              type="text"
+                              required
+                              placeholder="اسم العطلة"
+                              value={holidayTitle}
+                              onChange={(e) => setHolidayTitle(e.target.value)}
+                              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                            />
+                          </div>
+                          <button type="submit" className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white cursor-pointer">
+                            إضافة عطلة رسمية
+                          </button>
+                          <div className="divide-y divide-slate-100 text-xs pt-2">
+                            {data.holidays.map((h) => (
+                              <div key={h.id} className="py-2 flex justify-between">
+                                <span>
+                                  <span className="font-mono-num">{h.holiday_date}</span> — {h.title}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiRequest(`/api/admin/holidays/${h.id}`, { method: 'DELETE' });
+                                    await loadOverview();
+                                  }}
+                                  className="text-red-700 hover:underline cursor-pointer"
+                                >
+                                  حذف
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </form>
+
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-5 space-y-3">
+                          <div>
+                            <h3 className="text-sm font-extrabold text-slate-900">
+                              أيام الإجازة الأسبوعية (لا يوجد فيها تسميع تلقائياً)
+                            </h3>
+                            <p className="text-[11px] text-slate-600 mt-0.5">
+                              حدد أيام الإجازة من جميع أيام الأسبوع (مثلاً الجمعة والسبت) ليتعرف الموقع تلقائياً أن الطلاب لن يسمّعوا فيها.
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                            {ADMIN_WEEK_DAYS.map((d) => {
+                              const currentOff = parseWeekDaysDraft(settingsDraft.weekly_off_days);
+                              const active = currentOff.includes(d.value);
+                              return (
+                                <button
+                                  key={d.value}
+                                  type="button"
+                                  onClick={() => {
+                                    settingsDirtyRef.current = true;
+                                    const next = active
+                                      ? currentOff.filter((x) => x !== d.value)
+                                      : [...currentOff, d.value].sort((a, b) => a - b);
+                                    setSettingsDraft({ ...settingsDraft, weekly_off_days: next.join(',') });
+                                  }}
+                                  className={`rounded-xl border px-2 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                                    active
+                                      ? 'border-amber-600 bg-amber-600 text-white shadow-2xs'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {d.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              {parseWeekDaysDraft(settingsDraft.weekly_off_days).length > 0
+                                ? `الإجازات المحددة: ${parseWeekDaysDraft(settingsDraft.weekly_off_days)
+                                    .map((v) => ADMIN_WEEK_DAYS.find((d) => d.value === v)?.label)
+                                    .filter(Boolean)
+                                    .join('، ')}`
+                                : 'لا توجد أيام إجازة أسبوعية محددة حالياً.'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveSettings()}
+                              className="rounded-lg bg-amber-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-amber-800 cursor-pointer"
+                            >
+                              حفظ أيام الإجازة الأسبوعية
+                            </button>
+                          </div>
                         </div>
-                        <button type="submit" className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white">
-                          إضافة عطلة رسمية
-                        </button>
-                        <div className="divide-y divide-slate-100 text-xs pt-2">
-                          {data.holidays.map((h) => (
-                            <div key={h.id} className="py-2 flex justify-between">
-                              <span>
-                                <span className="font-mono-num">{h.holiday_date}</span> — {h.title}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await apiRequest(`/api/admin/holidays/${h.id}`, { method: 'DELETE' });
-                                  await loadOverview();
-                                }}
-                                className="text-red-700 hover:underline"
-                              >
-                                حذف
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </form>
+                      </div>
                     )}
                   </div>
 
@@ -5072,6 +5247,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                       />
                     </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        نقاط التسميع بدون أخطاء (تُمنح عند ضغط «تسميع بدون أخطاء»)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1000}
+                        value={settingsDraft.flawless_recitation_points ?? 10}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            flawless_recitation_points: Math.max(0, Number(e.target.value)),
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                    <div>
+                      <div className="text-xs font-extrabold text-slate-900">
+                        أيام الإجازة الأسبوعية (لا يوجد فيها تسميع تلقائياً)
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        حدد أيام الإجازة من بين جميع أيام الأسبوع (السبت إلى الجمعة) لتعطيل التسميع والغياب تلقائياً فيها وإظهار تنبيه إجازة للطلاب.
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                      {ADMIN_WEEK_DAYS.map((d) => {
+                        const selectedDays = parseWeekDaysDraft(settingsDraft.weekly_off_days);
+                        const isSelected = selectedDays.includes(d.value);
+                        return (
+                          <button
+                            key={d.value}
+                            type="button"
+                            onClick={() => {
+                              settingsDirtyRef.current = true;
+                              const next = isSelected
+                                ? selectedDays.filter((x) => x !== d.value)
+                                : [...selectedDays, d.value].sort((a, b) => a - b);
+                              setSettingsDraft({ ...settingsDraft, weekly_off_days: next.join(',') });
+                            }}
+                            className={`rounded-xl border px-2.5 py-2 text-xs font-extrabold transition cursor-pointer ${
+                              isSelected
+                                ? 'border-amber-600 bg-amber-600 text-white shadow-xs'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {d.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                   <div className="flex flex-wrap gap-6 text-sm">
                     <span className="rounded-xl bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600">
@@ -5093,7 +5323,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="rounded-lg bg-emerald-800 px-5 py-2 text-sm font-medium text-white hover:bg-emerald-900"
+                    className="rounded-lg bg-emerald-800 px-5 py-2 text-sm font-medium text-white hover:bg-emerald-900 cursor-pointer"
                   >
                     حفظ الإعدادات
                   </button>
@@ -5527,6 +5757,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               const sessionPreview =
                 selectedInputs.length > 0 ? evaluateWirdSession(selectedInputs, totalSessionCount) : null;
               const previewItemById = new Map(sessionPreview?.items.map((it) => [it.wirdId, it]) || []);
+              const configuredFlawlessBonus = Math.max(
+                0,
+                roundToOneDecimal(Number(data?.settings?.flawless_recitation_points ?? 10))
+              );
+              const flawlessBonusTotal =
+                !isTeacher && sessionPreview
+                  ? roundToOneDecimal(
+                      sessionPreview.items.reduce(
+                        (sum, it) => sum + (!it.isRepeat && sessionFlawless[it.wirdId] ? configuredFlawlessBonus : 0),
+                        0
+                      )
+                    )
+                  : 0;
+              const sessionPreviewTotalWithFlawless = sessionPreview
+                ? roundToOneDecimal(sessionPreview.totalPoints + flawlessBonusTotal)
+                : 0;
 
               return (
                 <div className="space-y-4">
@@ -5562,6 +5808,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         {currentSessionPending.map((w) => {
                           const selectedGrade = sessionGrades[w.id];
                           const evaluatedItem = previewItemById.get(w.id);
+                          const isFlawlessSelected = !isTeacher && !evaluatedItem?.isRepeat && selectedGrade !== 'إعادة' && Boolean(sessionFlawless[w.id]);
+                          const itemFinalPoints = evaluatedItem
+                            ? roundToOneDecimal(evaluatedItem.points + (isFlawlessSelected ? configuredFlawlessBonus : 0))
+                            : 0;
 
                           return (
                             <div
@@ -5605,14 +5855,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       <span
                                         dir="ltr"
                                         className={`rounded-lg px-2 py-0.5 font-mono-num text-xs font-extrabold ${
-                                          evaluatedItem.points > 0
+                                          itemFinalPoints > 0
                                             ? 'bg-emerald-100 text-emerald-800'
-                                            : evaluatedItem.points < 0
+                                            : itemFinalPoints < 0
                                             ? 'bg-rose-100 text-rose-800'
                                             : 'bg-slate-200 text-slate-700'
                                         }`}
                                       >
-                                        {formatPointsSigned(evaluatedItem.points)} نقطة
+                                        {formatPointsSigned(itemFinalPoints)} نقطة
+                                      </span>
+                                    )}
+                                    {isFlawlessSelected && (
+                                      <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                                        + بدون أخطاء (+{configuredFlawlessBonus})
                                       </span>
                                     )}
                                   </div>
@@ -5648,6 +5903,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   >
                                     إعادة (&lt;7)
                                   </button>
+                                  {!isTeacher && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleSessionFlawless(w.id)}
+                                      title={`منح مكافأة التسميع بدون أخطاء (+${configuredFlawlessBonus} نقطة من الإعدادات)`}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                                        isFlawlessSelected
+                                          ? 'bg-amber-500 border-amber-500 text-white shadow-xs'
+                                          : 'bg-sky-50 border-sky-200 text-[#0077A8] hover:bg-amber-500 hover:border-amber-500 hover:text-white'
+                                      }`}
+                                    >
+                                      <Sparkles className="h-3.5 w-3.5" />
+                                      <span>تسميع بدون أخطاء</span>
+                                      <span className="font-mono-num text-[11px]">(+{configuredFlawlessBonus})</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteWird(w.id)}
@@ -5674,6 +5945,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 عدد الأوراد المقررة: <strong className="font-mono-num">{totalSessionCount}</strong> ·
                                 قيمة الورد الواحد:{' '}
                                 <strong className="font-mono-num text-emerald-800">{unitPointsDisplay} نقطة</strong>
+                                {flawlessBonusTotal > 0 && (
+                                  <>
+                                    {' · '}مكافأة بدون أخطاء:{' '}
+                                    <strong className="font-mono-num text-amber-700">+{flawlessBonusTotal} نقطة</strong>
+                                  </>
+                                )}
                               </div>
                             </div>
 
@@ -5685,14 +5962,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   className={`font-mono-num text-lg font-extrabold ${
                                     !sessionPreview
                                       ? 'text-slate-400'
-                                      : sessionPreview.totalPoints > 0
+                                      : sessionPreviewTotalWithFlawless > 0
                                       ? 'text-emerald-700'
-                                      : sessionPreview.totalPoints < 0
+                                      : sessionPreviewTotalWithFlawless < 0
                                       ? 'text-rose-700'
                                       : 'text-slate-700'
                                   }`}
                                 >
-                                  {sessionPreview ? `${formatPointsSigned(sessionPreview.totalPoints)} نقطة` : '0 نقطة'}
+                                  {sessionPreview ? `${formatPointsSigned(sessionPreviewTotalWithFlawless)} نقطة` : '0 نقطة'}
                                 </div>
                               </div>
                               <button
@@ -5710,21 +5987,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="flex flex-wrap gap-1.5 border-t border-emerald-100 pt-2.5">
                               {sessionPreview.items.map((it) => {
                                 const w = currentSessionPending.find((p) => p.id === it.wirdId);
+                                const flOn = !isTeacher && !it.isRepeat && Boolean(sessionFlawless[it.wirdId]);
+                                const itemPts = roundToOneDecimal(it.points + (flOn ? configuredFlawlessBonus : 0));
                                 return (
                                   <span
                                     key={`sum_${it.wirdId}`}
                                     className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                                      it.points > 0
+                                      itemPts > 0
                                         ? 'bg-emerald-100/80 text-emerald-900'
-                                        : it.points < 0
+                                        : itemPts < 0
                                         ? 'bg-rose-100/80 text-rose-900'
                                         : 'bg-slate-100 text-slate-700'
                                     }`}
                                   >
                                     <span>{w?.content_title || `#${it.wirdId}`}:</span>
                                     <span>{it.isRepeat ? 'إعادة' : `${it.numericScore}/10`}</span>
+                                    {flOn && <span className="text-amber-800">★ بدون أخطاء</span>}
                                     <span dir="ltr" className="font-mono-num font-extrabold">
-                                      ({formatPointsSigned(it.points)})
+                                      ({formatPointsSigned(itemPts)})
                                     </span>
                                   </span>
                                 );
@@ -5785,42 +6065,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {studentWirds
                     .filter((w) => w.status === 'graded')
                     .slice(0, 15)
-                    .map((w) => (
-                      <div key={w.id} className="py-2 flex items-center justify-between gap-2">
-                        <div>
-                          <span className="font-bold text-slate-700">
-                            {w.wird_type === 'madi' ? 'ماضي' : 'لوح'}:
-                          </span>{' '}
-                          {w.content_title}
-                          <span className="text-slate-400 mr-2 font-mono-num">{w.target_date}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {w.points_awarded !== null && w.points_awarded !== undefined && (
+                    .map((w) => {
+                      const flawlessPts = Math.max(
+                        0,
+                        roundToOneDecimal(Number(data?.settings?.flawless_recitation_points ?? 10))
+                      );
+                      return (
+                        <div key={w.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-bold text-slate-700">
+                              {w.wird_type === 'madi' ? 'ماضي' : 'لوح'}:
+                            </span>{' '}
+                            {w.content_title}
+                            <span className="text-slate-400 mr-2 font-mono-num">{w.target_date}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {Boolean(w.is_flawless) ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-extrabold text-amber-900">
+                                <Sparkles className="h-3 w-3" />
+                                بدون أخطاء (+{w.flawless_bonus_points ?? flawlessPts})
+                              </span>
+                            ) : (
+                              !isTeacher &&
+                              w.grade !== 'إعادة' && (
+                                <button
+                                  type="button"
+                                  disabled={flawlessLoadingId === w.id}
+                                  onClick={() => void handleAwardFlawlessOnGradedWird(w.id)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-extrabold text-[#0077A8] hover:bg-amber-500 hover:border-amber-500 hover:text-white disabled:opacity-50 cursor-pointer transition"
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  {flawlessLoadingId === w.id
+                                    ? 'جاري...'
+                                    : `تسميع بدون أخطاء (+${flawlessPts})`}
+                                </button>
+                              )
+                            )}
+                            {w.points_awarded !== null && w.points_awarded !== undefined && (
+                              <span
+                                dir="ltr"
+                                className={`rounded-full px-2 py-0.5 font-mono-num font-bold ${
+                                  w.points_awarded > 0
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : w.points_awarded < 0
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {formatPointsSigned(w.points_awarded)}
+                              </span>
+                            )}
                             <span
-                              dir="ltr"
-                              className={`rounded-full px-2 py-0.5 font-mono-num font-bold ${
-                                w.points_awarded > 0
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : w.points_awarded < 0
-                                  ? 'bg-rose-50 text-rose-700'
-                                  : 'bg-slate-100 text-slate-600'
+                              className={`rounded-full px-2.5 py-0.5 font-bold ${
+                                w.grade === 'إعادة'
+                                  ? 'bg-amber-50 text-amber-800'
+                                  : 'bg-emerald-50 text-emerald-700'
                               }`}
                             >
-                              {formatPointsSigned(w.points_awarded)}
+                              {w.grade === 'إعادة' ? 'إعادة (تم التكرار تلقائياً)' : `${w.grade}/10`}
                             </span>
-                          )}
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 font-bold ${
-                              w.grade === 'إعادة'
-                                ? 'bg-amber-50 text-amber-800'
-                                : 'bg-emerald-50 text-emerald-700'
-                            }`}
-                          >
-                            {w.grade === 'إعادة' ? 'إعادة (تم التكرار تلقائياً)' : `${w.grade}/10`}
-                          </span>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                 </div>
               </div>
             )}

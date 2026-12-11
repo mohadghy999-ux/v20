@@ -92,6 +92,11 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
   );
   const [dailyHour, setDailyHour] = useState(Number(initialStatus?.settings.daily_absence_hour ?? 8));
   const [dailyMinute, setDailyMinute] = useState(Number(initialStatus?.settings.daily_absence_minute ?? 30));
+  const [dailyAbsenceDays, setDailyAbsenceDays] = useState<number[]>(
+    Array.isArray(initialStatus?.settings.daily_absence_days)
+      ? initialStatus.settings.daily_absence_days
+      : [0, 1, 2, 3, 4, 5, 6]
+  );
   const [weeklyEnabled, setWeeklyEnabled] = useState(
     initialStatus ? Boolean(initialStatus.settings.weekly_reports_enabled) : true
   );
@@ -123,6 +128,11 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
     setDailyEnabled(Boolean(data.settings.daily_absence_enabled));
     setDailyHour(Number(data.settings.daily_absence_hour ?? 8));
     setDailyMinute(Number(data.settings.daily_absence_minute ?? 30));
+    setDailyAbsenceDays(
+      Array.isArray(data.settings.daily_absence_days)
+        ? data.settings.daily_absence_days
+        : [0, 1, 2, 3, 4, 5, 6]
+    );
     setWeeklyEnabled(Boolean(data.settings.weekly_reports_enabled));
     setWeeklyDay(Number(data.settings.weekly_reports_day ?? 5));
     setWeeklyHour(Number(data.settings.weekly_reports_hour ?? 18));
@@ -352,6 +362,7 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
             daily_absence_enabled: dailyEnabled,
             daily_absence_hour: dailyHour,
             daily_absence_minute: dailyMinute,
+            daily_absence_days: dailyAbsenceDays,
             weekly_reports_enabled: weeklyEnabled,
             weekly_reports_day: weeklyDay,
             weekly_reports_hour: weeklyHour,
@@ -965,6 +976,63 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                   </select>
                 </div>
               </div>
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    أيام إرسال الغياب اليومي في الأسبوع (اضغط لتحديد الأيام أو إلغائها)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDailyAbsenceDays(
+                        dailyAbsenceDays.length === 7 ? [0, 1, 2, 3, 4] : [0, 1, 2, 3, 4, 5, 6]
+                      )
+                    }
+                    className="text-[10px] font-bold text-[#0086BA] hover:underline cursor-pointer"
+                  >
+                    {dailyAbsenceDays.length === 7 ? 'تحديد الأحد–الخميس فقط' : 'تحديد كل الأسبوع'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                  {[
+                    { value: 6, label: 'السبت' },
+                    { value: 0, label: 'الأحد' },
+                    { value: 1, label: 'الإثنين' },
+                    { value: 2, label: 'الثلاثاء' },
+                    { value: 3, label: 'الأربعاء' },
+                    { value: 4, label: 'الخميس' },
+                    { value: 5, label: 'الجمعة' },
+                  ].map((d) => {
+                    const selected = dailyAbsenceDays.includes(d.value);
+                    return (
+                      <button
+                        key={d.value}
+                        type="button"
+                        onClick={() =>
+                          setDailyAbsenceDays((prev) =>
+                            prev.includes(d.value)
+                              ? prev.filter((x) => x !== d.value)
+                              : [...prev, d.value].sort((a, b) => a - b)
+                          )
+                        }
+                        className={`rounded-xl border px-2 py-1.5 text-[11px] font-extrabold transition cursor-pointer ${
+                          selected
+                            ? 'border-emerald-600 bg-emerald-600 text-white shadow-2xs'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {d.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {dailyAbsenceDays.length === 0 && (
+                  <p className="text-[11px] font-semibold text-amber-700">
+                    لم يتم تحديد أي يوم — لن يُرسل الغياب اليومي تلقائياً حتى تحدد يوماً واحداً على الأقل.
+                  </p>
+                )}
+              </div>
+
               <div className="text-[11px] text-slate-500">
                 الموعد المحدد:{' '}
                 <strong className="text-slate-800">{formatCairo12HourTime(dailyHour, dailyMinute)}</strong>
@@ -1127,7 +1195,8 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                   <div className="text-[11px] text-slate-600 mt-0.5">
                     حاضر: {dailyPreview.presentCount} · غائب / لم يحضر:{' '}
                     {dailyPreview.absentCount + dailyPreview.unmarkedCount}
-                    {dailyPreview.holidayTitle ? ` · إجازة: ${dailyPreview.holidayTitle}` : ''}
+                    {dailyPreview.holidayTitle ? ` · عطلة رسمية: ${dailyPreview.holidayTitle}` : ''}
+                    {dailyPreview.isWeeklyOffDay ? ` · إجازة أسبوعية (${dailyPreview.weeklyOffDayLabel})` : ''}
                   </div>
                 )}
               </div>

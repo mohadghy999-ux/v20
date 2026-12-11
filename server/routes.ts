@@ -50,8 +50,11 @@ import {
 import {
   buildDailyAbsenceReport,
   buildWeeklyStudentReport,
+  getAcademyDayStatus,
   getMessagingSettings,
   invalidateMessagingSettingsCache,
+  parseDayIndicesList,
+  serializeDayIndicesList,
 } from './reports.ts';
 import {
   DEFAULT_TELEGRAM_GROUP_CHAT_ID,
@@ -2204,6 +2207,7 @@ export function registerRoutes(app: Express): void {
         rewardRequests,
         notifications,
         previousChallenges,
+        scheduleStatus,
       ] = await Promise.all([
         db.get(
           `SELECT u.id, u.student_code, u.full_name, u.phone, u.username, u.status,
@@ -2301,6 +2305,7 @@ export function registerRoutes(app: Express): void {
           targetStudentId
         ),
         getPreviousChallengesPayload(targetStudentId),
+        getAcademyDayStatus(),
       ]);
 
       if (!student) {
@@ -2456,6 +2461,7 @@ export function registerRoutes(app: Express): void {
         rewardRequests,
         notifications,
         aiEnabled: Boolean(platformSettings?.ai_enabled),
+        scheduleStatus,
         impersonated: Boolean(req.auth!.impersonation),
       });
     })
@@ -3264,6 +3270,7 @@ export function registerRoutes(app: Express): void {
         previousChallenges,
         allEndedChallengesForAdmin,
         elevatedExtras,
+        scheduleStatus,
       ] = await Promise.all([
         db.all<Record<string, unknown>>(
           `SELECT u.id, u.student_code, u.full_name, u.phone, u.username, u.status,
@@ -3412,6 +3419,7 @@ export function registerRoutes(app: Express): void {
               db.get(`SELECT id, full_name, phone, status, created_at FROM users WHERE role = 'sheikh' LIMIT 1`),
             ])
           : Promise.resolve(null),
+        getAcademyDayStatus(),
       ]);
 
       const todayAbsences = Number(absRow?.c || 0);
@@ -3588,6 +3596,7 @@ export function registerRoutes(app: Express): void {
           rewards_challenge_end_at: displayChallenge?.ends_at || settings?.rewards_challenge_end_at || null,
         },
         holidays,
+        scheduleStatus,
         activeChallenge: displayChallenge,
         draftChallenge: isElevatedAdmin ? draftChallenge : null,
         draftRewards: enrichedDraftRewards,
@@ -5091,12 +5100,29 @@ export function registerRoutes(app: Express): void {
         }
       }
 
+      let nextFlawlessPoints = Number(current.flawless_recitation_points ?? 10);
+      if (b.flawless_recitation_points !== undefined) {
+        const parsedFlawless = Number(b.flawless_recitation_points);
+        if (!Number.isFinite(parsedFlawless) || parsedFlawless < 0 || parsedFlawless > 1000) {
+          res.status(400).json({ error: 'نقاط التسميع بدون أخطاء يجب أن تكون رقماً بين 0 و 1000.' });
+          return;
+        }
+        nextFlawlessPoints = Math.round(parsedFlawless);
+      }
+
+      const nextWeeklyOffDays =
+        b.weekly_off_days !== undefined
+          ? serializeDayIndicesList(b.weekly_off_days, [])
+          : String(current.weekly_off_days ?? '');
+
       await db.run(
         `UPDATE platform_settings SET
           academy_name = ?,
           daily_memorization_points = ?,
           repetition_deduction_points = ?,
           absence_deduction_points = ?,
+          flawless_recitation_points = ?,
+          weekly_off_days = ?,
           auto_absence_enabled = ?,
           auto_absence_hour_cairo = ?,
           student_registration_open = ?,
@@ -5113,6 +5139,8 @@ export function registerRoutes(app: Express): void {
         Number(b.daily_memorization_points ?? current.daily_memorization_points),
         Number(b.repetition_deduction_points ?? current.repetition_deduction_points),
         Number(b.absence_deduction_points ?? current.absence_deduction_points),
+        nextFlawlessPoints,
+        nextWeeklyOffDays,
         b.auto_absence_enabled !== undefined ? (b.auto_absence_enabled ? 1 : 0) : current.auto_absence_enabled,
         Number(b.auto_absence_hour_cairo ?? current.auto_absence_hour_cairo),
         b.student_registration_open !== undefined
@@ -5150,14 +5178,19 @@ export function registerRoutes(app: Express): void {
         action: 'platform_settings_updated',
         targetType: 'platform_settings',
         targetId: 1,
-        details: 'تحديث إعدادات المنصة / الذكاء الاصطناعي / النقاط',
+        details: 'تحديث إعدادات المنصة / الإجازات الأسبوعية / الذكاء الاصطناعي / النقاط',
       });
 
       if (Number(current.maintenance_mode || 0) !== Number(nextMaintenanceMode || 0)) {
         broadcastCommunityEvent('platform:maintenance', { maintenanceMode: Boolean(nextMaintenanceMode) });
       }
+      broadcastCommunityEvent('platform:data_changed', { reason: 'platform_settings_updated' });
 
-      res.json({ ok: true, settings: await db.get('SELECT * FROM platform_settings WHERE id = 1') });
+      res.json({
+        ok: true,
+        settings: await db.get('SELECT * FROM platform_settings WHERE id = 1'),
+        scheduleStatus: await getAcademyDayStatus(),
+      });
     })
   );
 
@@ -6265,7 +6298,7 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
-      const cleanInputs: Array<{ wirdId: number; grade: unknown }> = [];
+      const cleanInputs: Array<{ wirdId: number; grade: unknown; flawless: boolean }> = [];
       const seenIds = new Set<number>();
       for (const raw of items) {
         if (!raw || typeof raw !== 'object') continue;
@@ -6273,11 +6306,17 @@ export function registerRoutes(app: Express): void {
         const wid = Number(r.wirdId);
         if (!wid || seenIds.has(wid)) continue;
         seenIds.add(wid);
-        cleanInputs.push({ wirdId: wid, grade: r.grade });
+        cleanInputs.push({ wirdId: wid, grade: r.grade, flawless: Boolean(r.flawless) });
       }
 
       if (cleanInputs.length === 0) {
         res.status(400).json({ error: 'يرجى اختيار درجات الأوراد قبل حفظ التسميع.' });
+        return;
+      }
+
+      const hasAnyFlawless = cleanInputs.some((i) => i.flawless);
+      if (hasAnyFlawless && req.auth!.role !== 'sheikh' && req.auth!.role !== 'team') {
+        res.status(403).json({ error: 'زر التسميع بدون أخطاء متاح لفضيلة الشيخ وفريق العمل فقط.' });
         return;
       }
 
@@ -6321,6 +6360,17 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
+      const flawlessByWirdId = new Map(cleanInputs.map((i) => [i.wirdId, i.flawless]));
+      const psRow = hasAnyFlawless
+        ? await db.get<{ flawless_recitation_points?: number | null }>(
+            'SELECT flawless_recitation_points FROM platform_settings WHERE id = 1'
+          )
+        : null;
+      const configuredFlawlessBonus = Math.max(
+        0,
+        roundToOneDecimal(Number(psRow?.flawless_recitation_points ?? 10))
+      );
+
       const now = new Date().toISOString();
 
       const txResult = await db.transaction(async (tx) => {
@@ -6331,6 +6381,8 @@ export function registerRoutes(app: Express): void {
           grade: string;
           numericScore: number;
           isRepeat: boolean;
+          isFlawless: boolean;
+          flawlessBonusPoints: number;
           unitPoints: number;
           points: number;
           autoRepeatedId: number | null;
@@ -6343,18 +6395,23 @@ export function registerRoutes(app: Express): void {
           const nextTargetDate = addOneDayToDateStr(
             wird.target_date >= todayCairo ? wird.target_date : todayCairo
           );
+          const isFlawless = Boolean(flawlessByWirdId.get(ev.wirdId)) && !ev.isRepeat;
+          const flawlessBonusPoints = isFlawless ? configuredFlawlessBonus : 0;
+          const finalPoints = roundToOneDecimal(ev.points + flawlessBonusPoints);
 
           await tx.run(
             `UPDATE student_wirds
              SET status = 'graded', grade = ?, numeric_score = ?, unit_points = ?, points_awarded = ?,
-                 session_wird_count = ?, next_assigned = ?,
+                 session_wird_count = ?, is_flawless = ?, flawless_bonus_points = ?, next_assigned = ?,
                  graded_by_role = ?, graded_by_id = ?, graded_by_label = ?, graded_at = ?
              WHERE id = ?`,
             ev.grade,
             ev.numericScore,
             ev.unitPoints,
-            ev.points,
+            finalPoints,
             evaluated.totalWirdsInSession,
+            isFlawless ? 1 : 0,
+            isFlawless ? flawlessBonusPoints : null,
             ev.isRepeat ? 1 : 0,
             req.auth!.role,
             req.auth!.userId || req.auth!.teamSessionId || null,
@@ -6394,7 +6451,9 @@ export function registerRoutes(app: Express): void {
               `${typeLabel}: ${wird.content_title}`,
               `${ev.numericScore}/10`,
               ev.numericScore * 10,
-              wird.notes || '',
+              isFlawless
+                ? `${wird.notes ? `${wird.notes} — ` : ''}تسميع بدون أخطاء (+${flawlessBonusPoints})`
+                : wird.notes || '',
               todayCairo,
               req.auth!.role,
               req.auth!.userId || req.auth!.teamSessionId || null,
@@ -6410,8 +6469,10 @@ export function registerRoutes(app: Express): void {
             grade: ev.grade,
             numericScore: ev.numericScore,
             isRepeat: ev.isRepeat,
+            isFlawless,
+            flawlessBonusPoints,
             unitPoints: ev.unitPoints,
-            points: ev.points,
+            points: finalPoints,
             autoRepeatedId,
             nextTargetDate,
           });
@@ -6428,16 +6489,21 @@ export function registerRoutes(app: Express): void {
           }
         }
 
-        if (evaluated.totalPoints !== 0) {
+        const totalSessionPoints = roundToOneDecimal(
+          gradedDetails.reduce((sum, item) => sum + item.points, 0)
+        );
+
+        if (totalSessionPoints !== 0) {
           const itemSummaries = gradedDetails
             .map((d) => {
               const tAr = d.wirdType === 'madi' ? 'ماضي' : 'لوح';
               const gAr = d.isRepeat ? 'إعادة' : `${d.numericScore}/10`;
-              return `${tAr} [${d.contentTitle}]: ${gAr} (${formatPointsSigned(d.points)})`;
+              const flAr = d.isFlawless ? ` + بدون أخطاء (+${d.flawlessBonusPoints})` : '';
+              return `${tAr} [${d.contentTitle}]: ${gAr}${flAr} (${formatPointsSigned(d.points)})`;
             })
             .join(' · ');
 
-          const category = evaluated.totalPoints > 0 ? 'memorization' : 'repetition_deduction';
+          const category = totalSessionPoints > 0 ? 'memorization' : 'repetition_deduction';
           const reason = `جلسة تسميع (${gradedDetails.length}/${evaluated.totalWirdsInSession} أوراد · قيمة الورد ${evaluated.unitPoints} نقطة): ${itemSummaries}`;
 
           await tx.run(
@@ -6447,7 +6513,7 @@ export function registerRoutes(app: Express): void {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             sid,
             category,
-            evaluated.totalPoints,
+            totalSessionPoints,
             todayCairo,
             `wird_session:${sid}:${Date.now()}:${gradedDetails.map((d) => d.wirdId).join('_')}`,
             reason,
@@ -6458,28 +6524,30 @@ export function registerRoutes(app: Express): void {
           );
         }
 
-        return gradedDetails;
+        return { gradedDetails, totalSessionPoints };
       });
 
-      const signedTotal = formatPointsSigned(evaluated.totalPoints);
-      const summaryBody = txResult
+      const totalSessionPoints = txResult.totalSessionPoints;
+      const signedTotal = formatPointsSigned(totalSessionPoints);
+      const summaryBody = txResult.gradedDetails
         .map((d) => {
           const tAr = d.wirdType === 'madi' ? 'الماضي' : 'اللوح';
           const gAr = d.isRepeat ? `إعادة (مُرحّل إلى ${d.nextTargetDate})` : `${d.numericScore}/10`;
-          return `${tAr} "${d.contentTitle}": ${gAr} (${formatPointsSigned(d.points)} نقطة)`;
+          const flAr = d.isFlawless ? ` ★ بدون أخطاء (+${d.flawlessBonusPoints})` : '';
+          return `${tAr} "${d.contentTitle}": ${gAr}${flAr} (${formatPointsSigned(d.points)} نقطة)`;
         })
         .join(' | ');
 
       await createNotification({
         userId: sid,
         title:
-          evaluated.totalPoints > 0
-            ? `نتيجة جلسة التسميع (+${evaluated.totalPoints} نقطة)`
-            : evaluated.totalPoints < 0
-            ? `نتيجة جلسة التسميع (${evaluated.totalPoints} نقطة)`
+          totalSessionPoints > 0
+            ? `نتيجة جلسة التسميع (+${totalSessionPoints} نقطة)`
+            : totalSessionPoints < 0
+            ? `نتيجة جلسة التسميع (${totalSessionPoints} نقطة)`
             : 'نتيجة جلسة التسميع (0 نقطة)',
         body: `قيمة الورد الواحد: ${evaluated.unitPoints} نقطة (${evaluated.totalWirdsInSession} أوراد). ${summaryBody}. المجموع النهائي: ${signedTotal} نقطة.`,
-        type: evaluated.totalPoints < 0 ? 'warning' : 'success',
+        type: totalSessionPoints < 0 ? 'warning' : 'success',
       });
 
       await logAudit({
@@ -6489,27 +6557,27 @@ export function registerRoutes(app: Express): void {
         action: 'wird_session_graded',
         targetType: 'student',
         targetId: sid,
-        details: `${student.full_name} — ${txResult.length}/${evaluated.totalWirdsInSession} أوراد | قيمة الورد ${evaluated.unitPoints} | المجموع ${signedTotal}`,
+        details: `${student.full_name} — ${txResult.gradedDetails.length}/${evaluated.totalWirdsInSession} أوراد | قيمة الورد ${evaluated.unitPoints} | المجموع ${signedTotal}`,
       });
 
       broadcastCommunityEvent('platform:data_changed', { reason: 'wird_graded', studentId: sid });
 
-      const hasAnyPassed = txResult.some((d) => !d.isRepeat);
-      const hasAnyRepeat = txResult.some((d) => d.isRepeat);
+      const hasAnyPassed = txResult.gradedDetails.some((d) => !d.isRepeat);
+      const hasAnyRepeat = txResult.gradedDetails.some((d) => d.isRepeat);
 
       res.json({
         ok: true,
         sessionWirdCount: evaluated.totalWirdsInSession,
         unitPoints: evaluated.unitPoints,
-        totalPoints: evaluated.totalPoints,
-        items: txResult,
+        totalPoints: totalSessionPoints,
+        items: txResult.gradedDetails,
         hasAnyPassed,
         hasAnyRepeat,
         promptMessage:
-          evaluated.totalPoints > 0
-            ? `تم حفظ التسميع وإضافة +${evaluated.totalPoints} نقطة إلى رصيد الطالب.`
-            : evaluated.totalPoints < 0
-            ? `تم حفظ التسميع وخصم ${Math.abs(evaluated.totalPoints)} نقطة من رصيد الطالب وترحيل أوراد الإعادة لليوم التالي.`
+          totalSessionPoints > 0
+            ? `تم حفظ التسميع وإضافة +${totalSessionPoints} نقطة إلى رصيد الطالب.`
+            : totalSessionPoints < 0
+            ? `تم حفظ التسميع وخصم ${Math.abs(totalSessionPoints)} نقطة من رصيد الطالب وترحيل أوراد الإعادة لليوم التالي.`
             : 'تم حفظ التسميع (المجموع النهائي 0 نقطة).',
       });
     })
@@ -6522,6 +6590,12 @@ export function registerRoutes(app: Express): void {
     ah(async (req: AuthenticatedRequest, res) => {
       const wirdId = Number(req.params.id);
       const rawGrade = req.body?.grade;
+      const requestFlawless = Boolean(req.body?.flawless);
+
+      if (requestFlawless && req.auth!.role !== 'sheikh' && req.auth!.role !== 'team') {
+        res.status(403).json({ error: 'زر التسميع بدون أخطاء متاح لفضيلة الشيخ وفريق العمل فقط.' });
+        return;
+      }
 
       const wird = await db.get<{
         id: number;
@@ -6583,7 +6657,16 @@ export function registerRoutes(app: Express): void {
       const isRepeat = ev.isRepeat;
       const numericScore = ev.numericScore;
       const normalized = ev.grade;
-      const earnedPoints = ev.points;
+      const isFlawless = requestFlawless && !isRepeat;
+      const psRow = isFlawless
+        ? await db.get<{ flawless_recitation_points?: number | null }>(
+            'SELECT flawless_recitation_points FROM platform_settings WHERE id = 1'
+          )
+        : null;
+      const flawlessBonusPoints = isFlawless
+        ? Math.max(0, roundToOneDecimal(Number(psRow?.flawless_recitation_points ?? 10)))
+        : 0;
+      const earnedPoints = roundToOneDecimal(ev.points + flawlessBonusPoints);
       const now = new Date().toISOString();
       const nextTargetDate = addOneDayToDateStr(
         wird.target_date >= todayCairo ? wird.target_date : todayCairo
@@ -6594,7 +6677,7 @@ export function registerRoutes(app: Express): void {
         await tx.run(
           `UPDATE student_wirds
            SET status = 'graded', grade = ?, numeric_score = ?, unit_points = ?, points_awarded = ?,
-               session_wird_count = ?, next_assigned = ?,
+               session_wird_count = ?, is_flawless = ?, flawless_bonus_points = ?, next_assigned = ?,
                graded_by_role = ?, graded_by_id = ?, graded_by_label = ?, graded_at = ?
            WHERE id = ?`,
           normalized,
@@ -6602,6 +6685,8 @@ export function registerRoutes(app: Express): void {
           ev.unitPoints,
           earnedPoints,
           evaluated.totalWirdsInSession,
+          isFlawless ? 1 : 0,
+          isFlawless ? flawlessBonusPoints : null,
           isRepeat ? 1 : 0,
           req.auth!.role,
           req.auth!.userId || req.auth!.teamSessionId || null,
@@ -6652,7 +6737,9 @@ export function registerRoutes(app: Express): void {
             `${typeLabel}: ${wird.content_title}`,
             `${numericScore}/10`,
             numericScore * 10,
-            wird.notes || '',
+            isFlawless
+              ? `${wird.notes ? `${wird.notes} — ` : ''}تسميع بدون أخطاء (+${flawlessBonusPoints})`
+              : wird.notes || '',
             todayCairo,
             req.auth!.role,
             req.auth!.userId || req.auth!.teamSessionId || null,
@@ -6673,7 +6760,7 @@ export function registerRoutes(app: Express): void {
             earnedPoints,
             todayCairo,
             `wird:${wirdId}`,
-            `تسميع ${typeLabel} (${wird.content_title}) — ${isRepeat ? 'إعادة' : `الدرجة ${numericScore}/10`} (${evaluated.totalWirdsInSession} أوراد · قيمة الورد ${ev.unitPoints})`,
+            `تسميع ${typeLabel} (${wird.content_title}) — ${isRepeat ? 'إعادة' : `الدرجة ${numericScore}/10`}${isFlawless ? ` + بدون أخطاء (+${flawlessBonusPoints})` : ''} (${evaluated.totalWirdsInSession} أوراد · قيمة الورد ${ev.unitPoints})`,
             req.auth!.role,
             req.auth!.userId || req.auth!.teamSessionId || null,
             req.auth!.label,
@@ -6687,10 +6774,14 @@ export function registerRoutes(app: Express): void {
       const signedPts = formatPointsSigned(earnedPoints);
       await createNotification({
         userId: wird.student_id,
-        title: isRepeat ? `إعادة تسميع ${typeLabel}` : `تقييم ${typeLabel}: ${numericScore}/10`,
+        title: isRepeat
+          ? `إعادة تسميع ${typeLabel}`
+          : isFlawless
+          ? `تقييم ${typeLabel}: ${numericScore}/10 — تسميع بدون أخطاء!`
+          : `تقييم ${typeLabel}: ${numericScore}/10`,
         body: isRepeat
           ? `تم رصد (إعادة) في ${typeLabel} "${wird.content_title}" (${signedPts} نقطة)، وتم إضافته تلقائياً لتسميع اليوم التالي (${nextTargetDate}).`
-          : `تقييم ${typeLabel} "${wird.content_title}": ${numericScore}/10 (${signedPts} نقطة من أصل ${ev.unitPoints}).`,
+          : `تقييم ${typeLabel} "${wird.content_title}": ${numericScore}/10${isFlawless ? ` + مكافأة تسميع بدون أخطاء (+${flawlessBonusPoints})` : ''} (${signedPts} نقطة).`,
         type: isRepeat ? 'warning' : 'success',
       });
 
@@ -6701,13 +6792,15 @@ export function registerRoutes(app: Express): void {
         action: isRepeat ? 'wird_graded_repeat' : 'wird_graded_passed',
         targetType: 'student_wird',
         targetId: wirdId,
-        details: `${student.full_name} — ${typeLabel} (${wird.content_title}): ${normalized} (${signedPts} نقطة)`,
+        details: `${student.full_name} — ${typeLabel} (${wird.content_title}): ${normalized}${isFlawless ? ` + بدون أخطاء (+${flawlessBonusPoints})` : ''} (${signedPts} نقطة)`,
       });
 
       broadcastCommunityEvent('platform:data_changed', { reason: 'wird_graded', studentId: wird.student_id });
       res.json({
         ok: true,
         isRepeat,
+        isFlawless,
+        flawlessBonusPoints,
         grade: normalized,
         numericScore,
         unitPoints: ev.unitPoints,
@@ -6718,7 +6811,123 @@ export function registerRoutes(app: Express): void {
         needsNextDayAssignment: !isRepeat,
         promptMessage: isRepeat
           ? `تم رصد (إعادة) (${signedPts} نقطة) وتمت إعادة وضع نفس ${typeLabel} تلقائياً للطالب في اليوم التالي.`
-          : `تم رصد الدرجة (${numericScore}/10) واحتساب ${signedPts} نقطة. ضع الآن حفظ الطالب لليوم التالي لهذا الـ${typeLabel}.`,
+          : `تم رصد الدرجة (${numericScore}/10)${isFlawless ? ` مع مكافأة التسميع بدون أخطاء (+${flawlessBonusPoints})` : ''} واحتساب ${signedPts} نقطة. ضع الآن حفظ الطالب لليوم التالي لهذا الـ${typeLabel}.`,
+      });
+    })
+  );
+
+  app.post(
+    '/api/admin/wirds/:id/flawless',
+    authenticate,
+    requireRoles('team', 'sheikh'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const wirdId = Number(req.params.id);
+      if (!Number.isInteger(wirdId) || wirdId <= 0) {
+        res.status(400).json({ error: 'معرّف المقرر غير صالح.' });
+        return;
+      }
+
+      const wird = await db.get<{
+        id: number;
+        student_id: number;
+        wird_type: 'madi' | 'lawh';
+        content_title: string;
+        status: string;
+        grade: string | null;
+        is_flawless?: number;
+        points_awarded?: number | null;
+      }>('SELECT * FROM student_wirds WHERE id = ?', wirdId);
+
+      if (!wird) {
+        res.status(404).json({ error: 'هذا المقرر غير موجود.' });
+        return;
+      }
+      if (wird.status !== 'graded') {
+        res.status(400).json({ error: 'يرجى رصد درجة المقرر أولاً أو استخدام زر التسميع بدون أخطاء مع الدرجة.' });
+        return;
+      }
+      if (wird.grade === 'إعادة') {
+        res.status(400).json({ error: 'لا يمكن احتساب تسميع بدون أخطاء لمقرر مرصود له (إعادة).' });
+        return;
+      }
+      if (Number(wird.is_flawless || 0) === 1) {
+        res.status(409).json({ error: 'تم احتساب مكافأة التسميع بدون أخطاء لهذا المقرر بالفعل.' });
+        return;
+      }
+
+      const psRow = await db.get<{ flawless_recitation_points?: number | null }>(
+        'SELECT flawless_recitation_points FROM platform_settings WHERE id = 1'
+      );
+      const bonusPoints = Math.max(0, roundToOneDecimal(Number(psRow?.flawless_recitation_points ?? 10)));
+      const todayCairo = getAcademyDateString();
+      const now = new Date().toISOString();
+      const typeLabel = wird.wird_type === 'madi' ? 'الماضي' : 'اللوح';
+
+      await db.transaction(async (tx) => {
+        const updated = await tx.run(
+          `UPDATE student_wirds
+           SET is_flawless = 1,
+               flawless_bonus_points = ?,
+               points_awarded = COALESCE(points_awarded, 0) + ?
+           WHERE id = ? AND COALESCE(is_flawless, 0) = 0`,
+          bonusPoints,
+          bonusPoints,
+          wirdId
+        );
+        if (updated.changes === 0) {
+          throw new Error('ALREADY_FLAWLESS');
+        }
+
+        if (bonusPoints > 0) {
+          await tx.run(
+            `INSERT INTO points_transactions (
+              student_id, category, amount, attendance_date, reference_id, reason,
+              created_by_role, created_by_id, created_by_label, created_at
+            ) VALUES (?, 'memorization', ?, ?, ?, ?, ?, ?, ?, ?)`,
+            wird.student_id,
+            bonusPoints,
+            todayCairo,
+            `wird_flawless:${wirdId}`,
+            `مكافأة تسميع بدون أخطاء — ${typeLabel} (${wird.content_title}) (+${bonusPoints} نقطة)`,
+            req.auth!.role,
+            req.auth!.userId || req.auth!.teamSessionId || null,
+            req.auth!.label,
+            now
+          );
+        }
+      });
+
+      const student = await db.get<{ full_name: string }>(
+        'SELECT full_name FROM users WHERE id = ?',
+        wird.student_id
+      );
+
+      await createNotification({
+        userId: wird.student_id,
+        title: `ما شاء الله! تسميع بدون أخطاء (+${bonusPoints} نقطة)`,
+        body: `تم منحك +${bonusPoints} نقطة مكافأة تسميع بدون أخطاء في ${typeLabel} "${wird.content_title}".`,
+        type: 'success',
+      });
+
+      await logAudit({
+        actorType: req.auth!.role,
+        actorId: req.auth!.userId || req.auth!.teamSessionId,
+        actorLabel: req.auth!.label,
+        action: 'wird_flawless_bonus_awarded',
+        targetType: 'student_wird',
+        targetId: wirdId,
+        details: `${student?.full_name || wird.student_id} — ${typeLabel} (${wird.content_title}) +${bonusPoints} نقطة`,
+      });
+
+      broadcastCommunityEvent('platform:data_changed', {
+        reason: 'wird_flawless_bonus',
+        studentId: wird.student_id,
+      });
+
+      res.json({
+        ok: true,
+        bonusPoints,
+        message: `تمت إضافة +${bonusPoints} نقطة مكافأة التسميع بدون أخطاء للطالب.`,
       });
     })
   );
@@ -6797,6 +7006,7 @@ export function registerRoutes(app: Express): void {
       daily_absence_enabled,
       daily_absence_hour,
       daily_absence_minute,
+      daily_absence_days,
       weekly_reports_enabled,
       weekly_reports_day,
       weekly_reports_hour,
@@ -6868,12 +7078,20 @@ export function registerRoutes(app: Express): void {
         ? parseBoundedInt(weekly_reports_hour, 0, 23, 18)
         : parseBoundedInt(current.weekly_reports_hour, 0, 23, 18);
 
+    const nextDailyAbsenceDays =
+      daily_absence_days !== undefined
+        ? serializeDayIndicesList(daily_absence_days, [])
+        : current.daily_absence_days !== undefined && current.daily_absence_days !== null
+        ? serializeDayIndicesList(current.daily_absence_days, [0, 1, 2, 3, 4, 5, 6])
+        : '0,1,2,3,4,5,6';
+
     const now = new Date().toISOString();
     await db.run(
       `UPDATE whatsapp_settings SET
          daily_absence_enabled = ?,
          daily_absence_hour = ?,
          daily_absence_minute = ?,
+         daily_absence_days = ?,
          weekly_reports_enabled = ?,
          weekly_reports_day = ?,
          weekly_reports_hour = ?,
@@ -6886,6 +7104,7 @@ export function registerRoutes(app: Express): void {
       daily_absence_enabled === undefined ? Number(current.daily_absence_enabled ?? 1) : daily_absence_enabled ? 1 : 0,
       hourAbs,
       minAbs,
+      nextDailyAbsenceDays,
       weekly_reports_enabled === undefined ? Number(current.weekly_reports_enabled ?? 1) : weekly_reports_enabled ? 1 : 0,
       dayWeek,
       hourWeek,

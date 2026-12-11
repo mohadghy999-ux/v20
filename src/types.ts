@@ -44,6 +44,8 @@ export interface StudentWird {
   student_name?: string;
   student_code?: string;
   is_khatem?: number;
+  is_flawless?: number;
+  flawless_bonus_points?: number | null;
 }
 
 export interface AuthSession {
@@ -178,7 +180,21 @@ export interface PlatformSettings {
   ai_system_rules: string;
   maintenance_mode: number;
   rewards_challenge_end_at?: string | null;
+  flawless_recitation_points?: number;
+  weekly_off_days?: string;
   updated_at: string;
+}
+
+export interface AcademyScheduleStatus {
+  date: string;
+  dayOfWeek: number;
+  dayNameAr: string;
+  isWeeklyOffDay: boolean;
+  weeklyOffDays: number[];
+  weeklyOffDayNames: string[];
+  officialHolidayTitle: string | null;
+  isHolidayToday: boolean;
+  reasonText: string | null;
 }
 
 export interface LeaderboardEntry {
@@ -232,6 +248,7 @@ export interface TelegramSettings {
   daily_absence_enabled: boolean;
   daily_absence_hour: number;
   daily_absence_minute: number;
+  daily_absence_days?: number[];
   weekly_reports_enabled: boolean;
   weekly_reports_day: number;
   weekly_reports_hour: number;
@@ -284,6 +301,8 @@ export interface DailyAbsencePreview {
   excusedCount: number;
   totalMustAttend: number;
   holidayTitle: string | null;
+  isWeeklyOffDay?: boolean;
+  weeklyOffDayLabel?: string | null;
   scheduledTime12: string;
   absentStudents: Array<{
     id: number;

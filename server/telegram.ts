@@ -19,12 +19,14 @@ import {
   buildDailyAbsenceReport,
   buildWeeklyStudentReport,
   formatCairoTime12Ar,
+  getAcademyDayStatus,
   getCairoDayOfWeek,
   getCairoWeekKeyForDate,
   getDateDaysAgoCairo,
   getMessagingSettings,
   logMessagingMessage,
   normalizePhoneForMatch,
+  parseDayIndicesList,
   type MessagingSettingsRow,
 } from './reports.ts';
 
@@ -1583,6 +1585,33 @@ export async function sendTelegramDailyAbsenceReports(options?: {
         failedCount: 0,
       };
     }
+    const allowedWeekdays = parseDayIndicesList(settings.daily_absence_days, [0, 1, 2, 3, 4, 5, 6]);
+    const todayDow = getCairoDayOfWeek();
+    if (!allowedWeekdays.includes(todayDow)) {
+      return {
+        executed: false,
+        skippedReason: 'اليوم غير محدد ضمن أيام إرسال تقرير الغياب اليومي.',
+        date: todayCairo,
+        groupSent: false,
+        sheikhSent: false,
+        parentAlertsSent: 0,
+        generalAlertsSent: 0,
+        failedCount: 0,
+      };
+    }
+    const academyDay = await getAcademyDayStatus(todayCairo);
+    if (academyDay.isWeeklyOffDay) {
+      return {
+        executed: false,
+        skippedReason: `يوم ${academyDay.dayNameAr} محدد كإجازة أسبوعية — لا يوجد تسميع أو غياب اليوم.`,
+        date: todayCairo,
+        groupSent: false,
+        sheikhSent: false,
+        parentAlertsSent: 0,
+        generalAlertsSent: 0,
+        failedCount: 0,
+      };
+    }
     const targetHour = Number(settings.daily_absence_hour ?? 8);
     const targetMinute = Number(settings.daily_absence_minute ?? 30);
     if (cairo.hour < targetHour || (cairo.hour === targetHour && cairo.minute < targetMinute)) {
@@ -2113,6 +2142,7 @@ export async function getTelegramStatusPayload(options?: {
       daily_absence_enabled: Boolean(settings.daily_absence_enabled),
       daily_absence_hour: settings.daily_absence_hour,
       daily_absence_minute: settings.daily_absence_minute,
+      daily_absence_days: parseDayIndicesList(settings.daily_absence_days, [0, 1, 2, 3, 4, 5, 6]),
       weekly_reports_enabled: Boolean(settings.weekly_reports_enabled),
       weekly_reports_day: settings.weekly_reports_day,
       weekly_reports_hour: settings.weekly_reports_hour,

@@ -24,6 +24,7 @@ import {
 import { ApiError, apiRequest, loadStoredDeviceCredentials, setMemoryToken } from '../lib/api';
 import type { AuthSession, BootstrapData, DeviceAccount } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TopBarClock } from './TopBarClock';
 
 const PlatformTourVideoModal = lazy(() =>
   import('./PlatformTourVideoModal').then((m) => ({ default: m.PlatformTourVideoModal }))
@@ -366,6 +367,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            <TopBarClock compact className="hidden md:inline-flex" />
             <button
               type="button"
               onClick={() => {

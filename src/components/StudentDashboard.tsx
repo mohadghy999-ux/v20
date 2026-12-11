@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, formatArabicDate, formatArabicDateTime } from '../lib/api';
 import type {
+  AcademyScheduleStatus,
   AuthSession,
   AuthUser,
   DeviceAccount,
@@ -46,6 +47,8 @@ import type {
 import { PWAInstallButton } from './PWAInstallButton';
 import { ChallengeCountdownBanner } from './ChallengeCountdownBanner';
 import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './PreviousChallengeWinnersView';
+import { TopBarClock } from './TopBarClock';
+import { SalawatBanner } from './SalawatBanner';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -124,6 +127,7 @@ interface StudentDashboardPayload {
     groupInviteUrl?: string | null;
   };
   aiEnabled?: boolean;
+  scheduleStatus?: AcademyScheduleStatus;
   points: PointsSummary;
   memorization: Array<{
     id: number;
@@ -591,6 +595,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </button>
           </div>
         </div>
+        <div className="border-t border-slate-100/80 bg-slate-50/80 px-4 py-1.5 flex items-center justify-center">
+          <TopBarClock compact />
+        </div>
       </header>
 
       <div className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col lg:flex-row">
@@ -738,6 +745,21 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
         {/* Center Main Workspace */}
         <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-5">
+          {/* Desktop Slim Top Bar with Clock, Weekday & Date */}
+          <div className="hidden lg:flex items-center justify-between gap-4 rounded-2xl border border-slate-100 bg-white/85 px-4 py-2.5 shadow-[0_4px_18px_-8px_rgba(15,23,42,0.06)]">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
+              <span>أهلاً بك،</span>
+              <span className="font-extrabold text-slate-900">{data?.student?.full_name || session.label}</span>
+              {data?.student?.group_name && (
+                <span className="text-[11px] font-semibold text-slate-500">· {data.student.group_name}</span>
+              )}
+            </div>
+            <TopBarClock />
+          </div>
+
+          {/* Rotating Salawat Reminder on Every Platform Open */}
+          <SalawatBanner />
+
           {/* Top Pill Filters with Circular Arrows (matching El-Khetta) */}
           <div className="flex items-center gap-2">
             <button
@@ -812,6 +834,28 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               {/* OVERVIEW */}
               {activeTab === 'overview' && (
                 <div className="space-y-5">
+                  {data.scheduleStatus?.isHolidayToday && (
+                    <div className="rounded-3xl border border-amber-200 bg-gradient-to-l from-amber-50/90 to-white px-5 py-4 shadow-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="text-sm font-extrabold text-amber-950">
+                            {data.scheduleStatus.reasonText ||
+                              `اليوم (${data.scheduleStatus.dayNameAr}) إجازة — لا يوجد تسميع اليوم`}
+                          </div>
+                          {data.scheduleStatus.weeklyOffDayNames.length > 0 && (
+                            <div className="text-xs font-medium text-amber-800">
+                              أيام الإجازة الأسبوعية المعتمدة:{' '}
+                              <strong>{data.scheduleStatus.weeklyOffDayNames.join('، ')}</strong>
+                            </div>
+                          )}
+                        </div>
+                        <span className="rounded-xl bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900">
+                          لا يوجد تسميع اليوم
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {!data.student.telegram_chat_id && data.telegram?.configured && (
                     <div className="rounded-3xl border border-sky-200 bg-gradient-to-l from-[#E0F2FE] to-white p-5 shadow-xs space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1153,6 +1197,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               {/* MEMORIZATION (الماضي واللوح) & ASSIGNMENTS */}
               {activeTab === 'memorization' && (
                 <div className="space-y-6">
+                  {data.scheduleStatus?.isHolidayToday && (
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs sm:text-sm font-bold text-amber-950">
+                      {data.scheduleStatus.reasonText ||
+                        `اليوم (${data.scheduleStatus.dayNameAr}) إجازة — لا يوجد تسميع للطلاب اليوم.`}
+                    </div>
+                  )}
+
                   {/* Pending Daily Wirds */}
                   <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)]">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -1236,7 +1287,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                   </div>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {Boolean(w.is_flawless) && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-900">
+                                    <Sparkles className="h-3 w-3" />
+                                    بدون أخطاء (+{w.flawless_bonus_points ?? 0})
+                                  </span>
+                                )}
                                 {w.points_awarded !== null && w.points_awarded !== undefined && (
                                   <span
                                     dir="ltr"

@@ -1,6 +1,7 @@
 import { db, logAudit, logTechnical } from './db.ts';
 import { getCairoHourMinute } from './security.ts';
 import { broadcastNotificationToUser } from './realtime.ts';
+import { getAcademyDayStatus } from './reports.ts';
 import { roundToOneDecimal } from './wirdScoring.ts';
 
 export interface PointsSummary {
@@ -543,14 +544,21 @@ export async function runAutoAbsenceJob(options?: {
     }
   }
 
-  const holiday = await db.get<{ title: string }>(
-    'SELECT title FROM official_holidays WHERE holiday_date = ?',
-    targetDate
-  );
-  if (holiday) {
+  const dayStatus = await getAcademyDayStatus(targetDate);
+  if (dayStatus.officialHolidayTitle) {
     return {
       executed: false,
-      skippedReason: `عطلة رسمية: ${holiday.title}`,
+      skippedReason: `عطلة رسمية: ${dayStatus.officialHolidayTitle}`,
+      date: targetDate,
+      checkedStudents: 0,
+      newAbsencesRecorded: 0,
+      alreadyMarkedOrPresent: 0,
+    };
+  }
+  if (dayStatus.isWeeklyOffDay) {
+    return {
+      executed: false,
+      skippedReason: `إجازة أسبوعية (${dayStatus.dayNameAr}) — لا يوجد تسميع اليوم`,
       date: targetDate,
       checkedStudents: 0,
       newAbsencesRecorded: 0,

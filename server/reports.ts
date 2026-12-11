@@ -15,6 +15,7 @@ export interface MessagingSettingsRow {
   daily_absence_enabled: number;
   daily_absence_hour: number;
   daily_absence_minute: number;
+  daily_absence_days?: string | null;
   weekly_reports_enabled: number;
   weekly_reports_day: number;
   weekly_reports_hour: number;
@@ -113,6 +114,106 @@ export async function logMessagingMessage(entry: {
   );
 }
 
+export const ARABIC_WEEKDAYS = [
+  'الأحد',
+  'الإثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+  'السبت',
+] as const;
+
+export function parseDayIndicesList(raw: unknown, fallback: number[] = []): number[] {
+  if (Array.isArray(raw)) {
+    const valid = Array.from(
+      new Set(
+        raw
+          .map((v) => Number(v))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      )
+    ).sort((a, b) => a - b);
+    return valid;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    const valid = Array.from(
+      new Set(
+        trimmed
+          .split(',')
+          .map((part) => Number(part.trim()))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      )
+    ).sort((a, b) => a - b);
+    return valid;
+  }
+  return [...fallback];
+}
+
+export function serializeDayIndicesList(raw: unknown, fallback: number[] = []): string {
+  return parseDayIndicesList(raw, fallback).join(',');
+}
+
+export function getCairoDayOfWeekForDateStr(dateStr: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!m) return getCairoDayOfWeek();
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  return dt.getUTCDay();
+}
+
+export async function getAcademyDayStatus(dateStrOverride?: string): Promise<{
+  date: string;
+  dayOfWeek: number;
+  dayNameAr: string;
+  isWeeklyOffDay: boolean;
+  weeklyOffDays: number[];
+  weeklyOffDayNames: string[];
+  officialHolidayTitle: string | null;
+  isHolidayToday: boolean;
+  reasonText: string | null;
+}> {
+  const dateStr = dateStrOverride || getCairoHourMinute().dateStr;
+  const dayOfWeek = getCairoDayOfWeekForDateStr(dateStr);
+  const dayNameAr = ARABIC_WEEKDAYS[dayOfWeek] || ARABIC_WEEKDAYS[0];
+
+  const [psRow, officialHoliday] = await Promise.all([
+    db
+      .get<{ weekly_off_days?: string | null }>('SELECT weekly_off_days FROM platform_settings WHERE id = 1')
+      .catch(() => null),
+    db
+      .get<{ title: string }>('SELECT title FROM official_holidays WHERE holiday_date = ?', dateStr)
+      .catch(() => null),
+  ]);
+
+  const weeklyOffDays = parseDayIndicesList(psRow?.weekly_off_days, []);
+  const weeklyOffDayNames = weeklyOffDays.map((idx) => ARABIC_WEEKDAYS[idx]).filter(Boolean);
+  const isWeeklyOffDay = weeklyOffDays.includes(dayOfWeek);
+  const officialHolidayTitle = officialHoliday?.title || null;
+  const isHolidayToday = isWeeklyOffDay || Boolean(officialHolidayTitle);
+
+  let reasonText: string | null = null;
+  if (officialHolidayTitle && isWeeklyOffDay) {
+    reasonText = `اليوم عطلة رسمية (${officialHolidayTitle}) وإجازة أسبوعية (${dayNameAr}) — لا يوجد تسميع اليوم`;
+  } else if (officialHolidayTitle) {
+    reasonText = `اليوم عطلة رسمية (${officialHolidayTitle}) — لا يوجد تسميع اليوم`;
+  } else if (isWeeklyOffDay) {
+    reasonText = `يوم ${dayNameAr} محدد كإجازة أسبوعية — لا يوجد تسميع للطلاب اليوم`;
+  }
+
+  return {
+    date: dateStr,
+    dayOfWeek,
+    dayNameAr,
+    isWeeklyOffDay,
+    weeklyOffDays,
+    weeklyOffDayNames,
+    officialHolidayTitle,
+    isHolidayToday,
+    reasonText,
+  };
+}
+
 export async function buildDailyAbsenceReport(settingsOverride?: MessagingSettingsRow): Promise<{
   date: string;
   absentCount: number;
@@ -121,6 +222,8 @@ export async function buildDailyAbsenceReport(settingsOverride?: MessagingSettin
   excusedCount: number;
   totalMustAttend: number;
   holidayTitle: string | null;
+  isWeeklyOffDay: boolean;
+  weeklyOffDayLabel: string | null;
   scheduledTime12: string;
   absentStudents: Array<{
     id: number;
@@ -135,10 +238,8 @@ export async function buildDailyAbsenceReport(settingsOverride?: MessagingSettin
   const cairo = getCairoHourMinute();
   const todayCairo = cairo.dateStr;
 
-  const holiday = await db.get<{ title: string }>(
-    'SELECT title FROM official_holidays WHERE holiday_date = ?',
-    todayCairo
-  );
+  const dayStatus = await getAcademyDayStatus(todayCairo);
+  const holiday = dayStatus.officialHolidayTitle ? { title: dayStatus.officialHolidayTitle } : null;
 
   const activeStudents = await db.all<{
     id: number;
@@ -206,6 +307,7 @@ export async function buildDailyAbsenceReport(settingsOverride?: MessagingSettin
     `📋 *تقرير الغياب اليومي (الساعة ${scheduledTime12} بتوقيت القاهرة)*`,
     `📅 ${dayLabel} (${todayCairo})`,
     holiday ? `⚠️ ملاحظة: اليوم مسجل كعطلة رسمية (${holiday.title})` : '',
+    dayStatus.isWeeklyOffDay ? `🏖️ ملاحظة: يوم ${dayStatus.dayNameAr} محدد كإجازة أسبوعية (لا يوجد تسميع اليوم)` : '',
     ``,
     `📊 *ملخص الحضور:*`,
     `• إجمالي الطلاب الملتزمين: ${activeStudents.length}`,
@@ -235,6 +337,8 @@ export async function buildDailyAbsenceReport(settingsOverride?: MessagingSettin
     excusedCount,
     totalMustAttend: activeStudents.length,
     holidayTitle: holiday?.title || null,
+    isWeeklyOffDay: dayStatus.isWeeklyOffDay,
+    weeklyOffDayLabel: dayStatus.isWeeklyOffDay ? dayStatus.dayNameAr : null,
     scheduledTime12,
     absentStudents: [
       ...absentList.map((st) => ({ ...st, status: 'absent' as const })),

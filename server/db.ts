@@ -550,6 +550,8 @@ const SQLITE_SCHEMA_SQL = `
     unit_points REAL,
     points_awarded REAL,
     session_wird_count INTEGER,
+    is_flawless INTEGER NOT NULL DEFAULT 0,
+    flawless_bonus_points REAL,
     is_repeat_carryover INTEGER NOT NULL DEFAULT 0,
     parent_wird_id INTEGER,
     next_assigned INTEGER NOT NULL DEFAULT 0,
@@ -782,6 +784,8 @@ const SQLITE_SCHEMA_SQL = `
     daily_memorization_points INTEGER NOT NULL DEFAULT 15,
     repetition_deduction_points INTEGER NOT NULL DEFAULT 5,
     absence_deduction_points INTEGER NOT NULL DEFAULT 20,
+    flawless_recitation_points INTEGER NOT NULL DEFAULT 10,
+    weekly_off_days TEXT NOT NULL DEFAULT '',
     auto_absence_enabled INTEGER NOT NULL DEFAULT 1,
     auto_absence_hour_cairo INTEGER NOT NULL DEFAULT 8,
     student_registration_open INTEGER NOT NULL DEFAULT 1,
@@ -833,6 +837,7 @@ const SQLITE_SCHEMA_SQL = `
     daily_absence_enabled INTEGER NOT NULL DEFAULT 1,
     daily_absence_hour INTEGER NOT NULL DEFAULT 8,
     daily_absence_minute INTEGER NOT NULL DEFAULT 30,
+    daily_absence_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
     last_daily_absence_sent_date TEXT,
     weekly_reports_enabled INTEGER NOT NULL DEFAULT 1,
     weekly_reports_day INTEGER NOT NULL DEFAULT 5,
@@ -1045,6 +1050,8 @@ const POSTGRES_SCHEMA_SQL = `
     unit_points DOUBLE PRECISION,
     points_awarded DOUBLE PRECISION,
     session_wird_count INTEGER,
+    is_flawless INTEGER NOT NULL DEFAULT 0,
+    flawless_bonus_points DOUBLE PRECISION,
     is_repeat_carryover INTEGER NOT NULL DEFAULT 0,
     parent_wird_id INTEGER,
     next_assigned INTEGER NOT NULL DEFAULT 0,
@@ -1277,6 +1284,8 @@ const POSTGRES_SCHEMA_SQL = `
     daily_memorization_points INTEGER NOT NULL DEFAULT 15,
     repetition_deduction_points INTEGER NOT NULL DEFAULT 5,
     absence_deduction_points INTEGER NOT NULL DEFAULT 20,
+    flawless_recitation_points INTEGER NOT NULL DEFAULT 10,
+    weekly_off_days TEXT NOT NULL DEFAULT '',
     auto_absence_enabled INTEGER NOT NULL DEFAULT 1,
     auto_absence_hour_cairo INTEGER NOT NULL DEFAULT 8,
     student_registration_open INTEGER NOT NULL DEFAULT 1,
@@ -1328,6 +1337,7 @@ const POSTGRES_SCHEMA_SQL = `
     daily_absence_enabled INTEGER NOT NULL DEFAULT 1,
     daily_absence_hour INTEGER NOT NULL DEFAULT 8,
     daily_absence_minute INTEGER NOT NULL DEFAULT 30,
+    daily_absence_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
     last_daily_absence_sent_date TEXT,
     weekly_reports_enabled INTEGER NOT NULL DEFAULT 1,
     weekly_reports_day INTEGER NOT NULL DEFAULT 5,
@@ -1407,6 +1417,8 @@ export async function initDatabase(): Promise<void> {
         ALTER TABLE reward_winners ADD COLUMN IF NOT EXISTS challenge_id INTEGER REFERENCES reward_challenges(id) ON DELETE SET NULL;
         ALTER TABLE reward_winners ADD COLUMN IF NOT EXISTS group_name TEXT;
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS rewards_challenge_end_at TEXT;
+        ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS flawless_recitation_points INTEGER NOT NULL DEFAULT 10;
+        ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS weekly_off_days TEXT NOT NULL DEFAULT '';
         DO $$
         BEGIN
           IF NOT EXISTS (
@@ -1440,9 +1452,12 @@ export async function initDatabase(): Promise<void> {
         ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS telegram_group_invite_link TEXT;
         ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS telegram_last_daily_absence_date TEXT;
         ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS telegram_last_weekly_report_week_key TEXT;
+        ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS daily_absence_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6';
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS unit_points DOUBLE PRECISION;
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS points_awarded DOUBLE PRECISION;
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS session_wird_count INTEGER;
+        ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS is_flawless INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS flawless_bonus_points DOUBLE PRECISION;
         ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS is_late INTEGER NOT NULL DEFAULT 0;
         DO $$
         BEGIN
@@ -1657,6 +1672,12 @@ export async function initDatabase(): Promise<void> {
   if (!psCols.some((c) => c.name === 'rewards_challenge_end_at')) {
     await db.exec(`ALTER TABLE platform_settings ADD COLUMN rewards_challenge_end_at TEXT;`);
   }
+  if (!psCols.some((c) => c.name === 'flawless_recitation_points')) {
+    await db.exec(`ALTER TABLE platform_settings ADD COLUMN flawless_recitation_points INTEGER NOT NULL DEFAULT 10;`);
+  }
+  if (!psCols.some((c) => c.name === 'weekly_off_days')) {
+    await db.exec(`ALTER TABLE platform_settings ADD COLUMN weekly_off_days TEXT NOT NULL DEFAULT '';`);
+  }
   const challengeCols = await db.all<{ name: string }>(`PRAGMA table_info(reward_challenges)`);
   if (!challengeCols.some((c) => c.name === 'winners_published')) {
     await db.exec(`ALTER TABLE reward_challenges ADD COLUMN winners_published INTEGER NOT NULL DEFAULT 0;`);
@@ -1723,6 +1744,9 @@ export async function initDatabase(): Promise<void> {
   if (!waCols.some((c) => c.name === 'telegram_last_weekly_report_week_key')) {
     await db.exec(`ALTER TABLE whatsapp_settings ADD COLUMN telegram_last_weekly_report_week_key TEXT;`);
   }
+  if (!waCols.some((c) => c.name === 'daily_absence_days')) {
+    await db.exec(`ALTER TABLE whatsapp_settings ADD COLUMN daily_absence_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6';`);
+  }
   const wirdSchema = await db.get<{ sql: string }>(
     `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'student_wirds'`
   );
@@ -1778,6 +1802,12 @@ export async function initDatabase(): Promise<void> {
   }
   if (!wirdCols.some((c) => c.name === 'session_wird_count')) {
     await db.exec(`ALTER TABLE student_wirds ADD COLUMN session_wird_count INTEGER;`);
+  }
+  if (!wirdCols.some((c) => c.name === 'is_flawless')) {
+    await db.exec(`ALTER TABLE student_wirds ADD COLUMN is_flawless INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!wirdCols.some((c) => c.name === 'flawless_bonus_points')) {
+    await db.exec(`ALTER TABLE student_wirds ADD COLUMN flawless_bonus_points REAL;`);
   }
   const attCols = await db.all<{ name: string }>(`PRAGMA table_info(attendance_records)`);
   if (!attCols.some((c) => c.name === 'is_late')) {
