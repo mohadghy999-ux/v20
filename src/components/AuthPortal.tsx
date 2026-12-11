@@ -1194,131 +1194,147 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           aria-labelledby="platform-features-heading"
           className="animate-fade-slide-up el-stagger-2 mt-10 w-full max-w-5xl border-t border-slate-200/70 pt-8"
         >
-          <div className="mb-6 flex flex-col gap-1.5 text-center sm:text-right">
+          <div className="mb-6 flex flex-col gap-2 text-center sm:text-right">
             <h2
               id="platform-features-heading"
-              className="text-xl sm:text-2xl font-extrabold text-slate-900"
+              className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 leading-snug"
               style={{ textWrap: 'balance' }}
             >
-              مميزات {bootstrap.academyName || 'منصة الشيخ عمارة السعدني رحمه الله'}
+              أحدث مميزات {bootstrap.academyName || 'منصة الشيخ عمارة السعدني رحمه الله'}
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
-              نظام متكامل يجمع بين متابعة الحفظ اليومي، تقارير أولياء الأمور عبر تليجرام، التحفيز بالنقاط، والمساعد الذكي.
+            <p className="text-sm leading-relaxed text-slate-600 max-w-2xl">
+              منظومة تعليمية وإدارية متكاملة تجمع بين التسميع اليومي والتحديات الأسبوعية، وتقارير تليجرام المخصصة، والمساعد الذكي الفوري بالصوت والتلاوة.
             </p>
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
             {/* Block 01 */}
-            <div className="el-card-hover md:col-span-7 rounded-[24px] border border-slate-200/80 border-r-4 border-r-[#A63A79] bg-white p-6 flex flex-col justify-between gap-4">
+            <div className="el-card-hover md:col-span-7 rounded-3xl border border-slate-200/80 bg-white p-6 flex flex-col justify-between gap-4 shadow-[0_8px_24px_-16px_rgba(15,23,42,0.1)]">
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1.5">
-                  <div className="text-xs font-bold text-[#A63A79] font-mono-num">01. الحلقات والماضي واللوح</div>
-                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                    متابعة التسميع اليومي للخاتم وغير الخاتم
+                  <div className="text-xs font-bold text-[#A63A79]">
+                    <span className="tabular-nums">01.</span> الحلقات والتسميع المتقدم
+                  </div>
+                  <h3 className="font-display text-lg font-extrabold text-slate-900 leading-snug">
+                    التسميع اليومي وزر «تسميع بدون أخطاء»
                   </h3>
                 </div>
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FDF2F8] text-[#A63A79]">
                   <BookOpen className="h-5 w-5" />
                 </div>
               </div>
-              <p className="text-xs sm:text-sm leading-relaxed text-slate-600">
-                تحديد يومي للماضي واللوح الجديد لكل طالب مع مراعاة مسار الخاتم (ماضي فقط) وغير الخاتم (حفظ جديد وماضي)، ورصد الدرجات وإعادة التسميع تلقائياً لليوم التالي مع تسجيل ورد الغد مباشرة.
+              <p className="text-sm leading-relaxed text-slate-600">
+                متابعة دقيقة للماضي واللوح الجديد مع فصل مسار الخاتم عن غير الخاتم، ورصد الدرجات أو الضغط على زر «تسميع بدون أخطاء» لمنح مكافأة النقاط المحددة فوراً، مع ترحيل الإعادة تلقائياً للغد وتذكير متجدد بالصلاة على النبي ﷺ.
               </p>
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-500 border-t border-slate-100 pt-3">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-500 border-t border-slate-100 pt-3">
                 <span>فصل الخاتم عن غير الخاتم</span>
                 <span aria-hidden="true">·</span>
-                <span>ترحيل تلقائي لحالات الإعادة</span>
+                <span>مكافأة التسميع بدون أخطاء</span>
                 <span aria-hidden="true">·</span>
-                <span>تنظيم الحلقات والمواعيد</span>
+                <span>ترحيل تلقائي للإعادة</span>
               </div>
             </div>
 
             {/* Block 02 */}
-            <div className="el-card-hover md:col-span-5 rounded-[24px] border border-sky-200/80 border-r-4 border-r-[#00A8E8] bg-sky-50/40 p-6 flex flex-col justify-between gap-4">
+            <div className="el-card-hover md:col-span-5 rounded-3xl border border-sky-200/80 bg-sky-50/45 p-6 flex flex-col justify-between gap-4">
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1.5">
-                  <div className="text-xs font-bold text-[#0086BA] font-mono-num">02. ربط بوت تليجرام التلقائي</div>
-                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                    تنبيهات الغياب وتقارير أولياء الأمور
+                  <div className="text-xs font-bold text-[#0086BA]">
+                    <span className="tabular-nums">02.</span> تليجرام والغياب والعطلات
+                  </div>
+                  <h3 className="font-display text-lg font-extrabold text-slate-900 leading-snug">
+                    جدولة أيام الغياب والإجازات تلقائياً
                   </h3>
                 </div>
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-100 text-[#229ED9]">
                   <Send className="h-5 w-5" />
                 </div>
               </div>
-              <p className="text-xs sm:text-sm leading-relaxed text-slate-700">
-                بوت تليجرام مدمج لإرسال قائمة الغائبين والتنبيهات العامة يومياً إلى جروب المكتب، وإرسال تقرير أسبوعي مفصل إلى حساب الطالب وولي الأمر بضغطة واحدة.
+              <p className="text-sm leading-relaxed text-slate-700">
+                تحديد أيام إرسال الغياب اليومي وأيام العطلة الأسبوعية من الإعدادات بكل مرونة لتتوقف الدراسة فيها تلقائياً، مع إرسال قائمة الغائبين لجروب المكتب وتقارير أولياء الأمور الأسبوعية.
               </p>
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-sky-900/80 border-t border-sky-200/60 pt-3">
-                <span>تقرير يومي لجروب التليجرام</span>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-sky-900/75 border-t border-sky-200/60 pt-3">
+                <span>اختيار أيام الغياب الأسبوعية</span>
                 <span aria-hidden="true">·</span>
-                <span>تقرير أسبوعي لولي الأمر</span>
+                <span>ضبط أيام الإجازة تلقائياً</span>
               </div>
             </div>
 
             {/* Block 03 */}
-            <div className="el-card-hover md:col-span-4 rounded-[24px] border border-slate-200/80 border-r-4 border-r-[#F59E0B] bg-white p-5 flex flex-col justify-between gap-3">
+            <div className="el-card-hover md:col-span-4 rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-6 flex flex-col justify-between gap-3.5 shadow-[0_8px_24px_-16px_rgba(15,23,42,0.08)]">
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-xs font-bold text-amber-700 font-mono-num">03. النقاط والمكافآت</div>
-                  <h3 className="mt-1 text-base font-extrabold text-slate-900">دفتر نقاط شفاف وجوائز</h3>
+                <div className="space-y-1">
+                  <div className="text-xs font-bold text-amber-700">
+                    <span className="tabular-nums">03.</span> التحديات والنقاط والمكافآت
+                  </div>
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 leading-snug">
+                    تحديات أسبوعية وسحب عشوائي تلقائي
+                  </h3>
                 </div>
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
                   <Award className="h-5 w-5" />
                 </div>
               </div>
-              <p className="text-xs leading-relaxed text-slate-600">
-                احتساب دقيق لنقاط الحفظ والمكافآت مقابل خصومات الغياب والتكرار، مع كتالوج جوائز يتيح للطالب طلب المكافأة برصيده.
+              <p className="text-xs sm:text-sm leading-relaxed text-slate-600">
+                إنشاء تحديات محددة الأيام بجوائزها، وسحب عشوائي تلقائي عند انتهائها مع نشر قائمة الفائزين للطلاب في الوقت المناسب، بجانب دفتر نقاط شفاف وكتالوج مكافآت.
               </p>
             </div>
 
             {/* Block 04 */}
-            <div className="el-card-hover md:col-span-4 rounded-[24px] border border-slate-200/80 border-r-4 border-r-[#00A8E8] bg-white p-5 flex flex-col justify-between gap-3">
+            <div className="el-card-hover md:col-span-4 rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-6 flex flex-col justify-between gap-3.5 shadow-[0_8px_24px_-16px_rgba(15,23,42,0.08)]">
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-xs font-bold text-[#0086BA] font-mono-num">04. المساعد الذكي</div>
-                  <h3 className="mt-1 text-base font-extrabold text-slate-900">مساعد صوتي وكتابي بالعربية</h3>
+                <div className="space-y-1">
+                  <div className="text-xs font-bold text-[#0086BA]">
+                    <span className="tabular-nums">04.</span> المساعد الذكي المطور
+                  </div>
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 leading-snug">
+                    إجابات فورية وتلاوة 125+ قارئاً
+                  </h3>
                 </div>
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#E1F4FD] text-[#0096D6]">
                   <Sparkles className="h-5 w-5" />
                 </div>
               </div>
-              <p className="text-xs leading-relaxed text-slate-600">
-                محادثة صوتية وكتابية تساعد الطالب على مراجعة الحفظ وأحكام التجويد، وتعين الإدارة على متابعة شؤون الحلقات.
+              <p className="text-xs sm:text-sm leading-relaxed text-slate-600">
+                مساعد فوري بالبث المباشر للرد على كل الأسئلة بالكتابة والصوت والكاميرا دون تأخير، مع تلاوة متصلة أو بفواصل ترديد بأصوات أكثر من 125 قارئاً وتنفيذ أوامر الشيخ.
               </p>
             </div>
 
             {/* Block 05 */}
-            <div className="el-card-hover md:col-span-4 rounded-[24px] border border-slate-200/80 border-r-4 border-r-[#8B5CF6] bg-white p-5 flex flex-col justify-between gap-3">
+            <div className="el-card-hover md:col-span-4 rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-6 flex flex-col justify-between gap-3.5 shadow-[0_8px_24px_-16px_rgba(15,23,42,0.08)]">
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-xs font-bold text-violet-700 font-mono-num">05. تعدد الحسابات</div>
-                  <h3 className="mt-1 text-base font-extrabold text-slate-900">التبديل السريع على نفس الجهاز</h3>
+                <div className="space-y-1">
+                  <div className="text-xs font-bold text-violet-700">
+                    <span className="tabular-nums">05.</span> الحسابات والأمان والوقت
+                  </div>
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 leading-snug">
+                    تبديل حتى 3 طلاب وتعديل كلمة المرور
+                  </h3>
                 </div>
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
                   <ArrowLeftRight className="h-5 w-5" />
                 </div>
               </div>
-              <p className="text-xs leading-relaxed text-slate-600">
-                إمكانية إضافة أكثر من حساب (طالب، معلم، شيخ، فريق العمل) على نفس الجهاز والتبديل بينها فوراً مع بقاء جميع الحسابات محفوظة.
+              <p className="text-xs sm:text-sm leading-relaxed text-slate-600">
+                حفظ والتبديل الفوري بين حسابات الإخوة على نفس الجهاز (حتى 3 طلاب)، وتغيير كلمة المرور مباشرة من حساب الطالب والشيخ، مع ساعة ويوم وتاريخ حي في الشريط العلوي.
               </p>
             </div>
 
             {/* Block 06 */}
-            <div className="el-card-hover md:col-span-12 rounded-[24px] border border-slate-200/80 bg-white p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="el-card-hover md:col-span-12 rounded-3xl border border-slate-200/80 bg-white p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-[0_8px_24px_-16px_rgba(15,23,42,0.08)]">
               <div className="flex items-start gap-3.5 max-w-2xl">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
                   <Trophy className="h-5 w-5" />
                 </div>
                 <div className="space-y-1">
-                  <div className="text-xs font-bold text-slate-500 font-mono-num">
-                    06. التنافس والتواصل المباشر والدعم الداخلي
+                  <div className="text-xs font-bold text-slate-500">
+                    <span className="tabular-nums">06.</span> المنافسة والتواصل وتطبيق الهاتف
                   </div>
-                  <h3 className="text-base font-extrabold text-slate-900">
-                    لوحة شرف للطلاب، جروب تفاعلي للمنصة، ودعم فني مباشر
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 leading-snug">
+                    لوحة الشرف، جروب المنصة، الدليل التفاعلي، وتثبيت التطبيق PWA
                   </h3>
                   <p className="text-xs sm:text-sm leading-relaxed text-slate-600">
-                    متابعة ترتيب الطلاب في لوحة الشرف لتحفيز الهمم، والتواصل عبر جروب المنصة ونظام تذاكر الدعم الفني الداخلي، مع إمكانية تثبيت المنصة كتطبيق على الهاتف والحاسوب.
+                    متابعة ترتيب المتفوقين في لوحة الشرف، والتواصل عبر جروب المنصة وتذاكر الدعم الفني بالصور، وفيديو شرح تفاعلي، مع إمكانية تثبيت المنصة كتطبيق على الأندرويد والآيفون والكمبيوتر.
                   </p>
                 </div>
               </div>

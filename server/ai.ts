@@ -1309,6 +1309,47 @@ function mapGeminiErrorMessage(err: unknown, context: 'chat' | 'transcribe'): st
   return 'تعذر الحصول على رد من المساعد الذكي حالياً. يرجى المحاولة مرة أخرى.';
 }
 
+function extractRetryDelayMs(errText: string): number | null {
+  const m = /retry(?:\s+in|\s*delay["':\s]+)\s*(\d+(?:\.\d+)?)s/i.exec(errText);
+  if (!m) return null;
+  const secs = Number(m[1]);
+  return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1000) : null;
+}
+
+const modelCooldownUntil = new Map<string, number>();
+
+function isModelInCooldown(model: string): boolean {
+  return (modelCooldownUntil.get(model) || 0) > Date.now();
+}
+
+function markModelCooldown(model: string, errText: string): void {
+  const isDailyQuota = /429|RESOURCE_EXHAUSTED/i.test(errText) && /PerDay|daily/i.test(errText);
+  const ms = isDailyQuota ? 120_000 : 25_000;
+  modelCooldownUntil.set(model, Date.now() + ms);
+}
+
+function clearModelCooldown(model: string): void {
+  modelCooldownUntil.delete(model);
+}
+
+function isNonRetryableAuthError(errText: string): boolean {
+  return /401|403|API_KEY|API key|PERMISSION_DENIED|UNAUTHENTICATED/i.test(errText);
+}
+
+async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label = 'Gemini request deadline exceeded'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function transcribeArabicVoice(params: {
   audioBase64: string;
   mimeType: string;
@@ -1319,43 +1360,54 @@ export async function transcribeArabicVoice(params: {
     throw new Error('خدمة الذكاء الاصطناعي غير متصلة بمفتاح API على الخادم حالياً.');
   }
 
-  // gemini-3.5-transcribe requires v1beta; fall back to general multimodal models on v1 if needed.
-  const candidates: Array<{ model: string; client: GoogleGenAI | null }> = [
-    { model: 'gemini-3.5-transcribe', client: betaAi },
-    { model: 'gemini-4-hydrogen', client: ai },
-    { model: 'gemini-3.5-flash-lite', client: ai },
+  // Prefer fast low-latency models with per-attempt deadlines & automatic 503 failover
+  const candidates: Array<{ model: string; client: GoogleGenAI | null; delayMs?: number; timeoutMs: number }> = [
+    { model: 'gemini-3.5-transcribe', client: betaAi, timeoutMs: 9_000 },
+    { model: 'gemini-3.5-flash-lite', client: ai, timeoutMs: 9_500 },
+    { model: 'gemini-3.5-transcribe', client: betaAi, delayMs: 300, timeoutMs: 10_000 },
+    { model: 'gemini-4-hydrogen', client: ai, timeoutMs: 12_000 },
   ];
   let lastErr: unknown = null;
 
-  for (const { model: modelName, client } of candidates) {
+  for (const { model: modelName, client, delayMs, timeoutMs } of candidates) {
     if (!client) continue;
+    if (delayMs) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
     try {
-      const response = await client.models.generateContent({
-        model: modelName,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                inlineData: {
-                  mimeType: params.mimeType || 'audio/webm',
-                  data: params.audioBase64,
+      const response = await runWithTimeout(
+        client.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: params.mimeType || 'audio/webm',
+                    data: params.audioBase64,
+                  },
                 },
-              },
-              {
-                text: 'استخرج النص العربي المنطوق في هذا التسجيل بدقة تامة دون أي إضافات أو شرح، مع مراعاة مصطلحات تحفيظ القرآن الكريم (مثل: الماضي، اللوح، التسميع، الغياب، الحضور، النقاط، المعلمين، الطلاب، إعدادات المنصة).',
-              },
-            ],
-          },
-        ],
-        ...(modelName === 'gemini-4-hydrogen'
-          ? { config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } }
-          : {}),
-      });
+                {
+                  text: 'استخرج النص العربي المنطوق في هذا التسجيل بدقة تامة دون أي إضافات أو شرح، مع مراعاة مصطلحات تحفيظ القرآن الكريم (مثل: الماضي، اللوح، التسميع، الغياب، الحضور، النقاط، المعلمين، الطلاب، إعدادات المنصة).',
+                },
+              ],
+            },
+          ],
+          config:
+            modelName === 'gemini-3.5-flash-lite'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+              : modelName === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : undefined,
+        }),
+        timeoutMs
+      );
       const text = response.text?.trim() || '';
       if (!text) {
         throw new Error('لم يتم التعرف على كلام واضح في التسجيل الصوتي.');
       }
+      clearModelCooldown(modelName);
       return text;
     } catch (err) {
       lastErr = err;
@@ -1363,9 +1415,10 @@ export async function transcribeArabicVoice(params: {
       if (err instanceof Error && err.message.includes('واضح')) {
         throw err;
       }
-      if (/401|403|API_KEY|API key/i.test(errStr)) {
+      if (isNonRetryableAuthError(errStr)) {
         break;
       }
+      markModelCooldown(modelName, errStr);
     }
   }
 
@@ -1383,13 +1436,6 @@ function cleanTextForSpeech(text: string, maxChars = 1200): string {
 }
 
 const memTtsCache = new Map<string, string>();
-
-function extractRetryDelayMs(errText: string): number | null {
-  const m = /retry(?:\s+in|\s*delay["':\s]+)\s*(\d+(?:\.\d+)?)s/i.exec(errText);
-  if (!m) return null;
-  const secs = Number(m[1]);
-  return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1000) : null;
-}
 
 export async function synthesizeArabicSpeechDetailed(
   text: string,
@@ -1955,6 +2001,197 @@ async function tryAnswerInstantUserQuery(params: {
   return null;
 }
 
+type AiModelAttempt = {
+  model: 'gemini-3.5-flash-lite' | 'gemini-4-hydrogen';
+  thinkingLevel: ThinkingLevel;
+  timeoutMs: number;
+  delayMs: number;
+};
+
+function buildOrderedModelAttempts(): AiModelAttempt[] {
+  const liteHealthy = !isModelInCooldown('gemini-3.5-flash-lite');
+  const hydrogenHealthy = !isModelInCooldown('gemini-4-hydrogen');
+
+  if (!liteHealthy && hydrogenHealthy) {
+    return [
+      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 13_000, delayMs: 0 },
+      { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 10_000, delayMs: 0 },
+      { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 11_000, delayMs: 350 },
+      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 15_000, delayMs: 650 },
+    ];
+  }
+
+  return [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 9_500, delayMs: 0 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 10_500, delayMs: 350 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 14_000, delayMs: 0 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 11_500, delayMs: 650 },
+  ];
+}
+
+function buildAssistantSystemContext(params: {
+  prompt: string;
+  userRole: 'student' | 'teacher' | 'sheikh' | 'team';
+  userLabel: string;
+  settings: Omit<CachedAiSettings, 'expiresAt'>;
+  hasImage: boolean;
+}) {
+  const canExecuteSheikhCommands =
+    params.userRole === 'sheikh' || (params.userRole === 'team' && Boolean(params.settings.ai_allow_admin_operations));
+  const allowPointsModification =
+    params.userRole === 'sheikh' || Boolean(params.settings.ai_allow_points_modification);
+
+  const normPrompt = normalizeArabicCommand(params.prompt);
+  const looksLikePlatformAdminCmd =
+    canExecuteSheikhCommands &&
+    /(?:^|\s)(?:طالب|طلاب|معلم|معلمون|معلمين|حلقه|حلقات|نقطه|نقاط|غياب|حضور|تاخير|عذر|ماضي|لوح|تسميع|ورد|اوراد|اعداد|اعدادات|منصه|عطله|اجازه|اشعار|جائزه|جوائز|هديه|هدايا|مكافاه|مكافات|بيانات|تقرير|تقارير|ملخص|احصائيات|اضف|سجل|احذف|عدل|غير|اقفل|افتح|ارصد|قيم|امسح|اعط|اخصم|خصم|كافئ|تفاصيل|حاله)(?:\s|$)/.test(
+      normPrompt
+    );
+  const looksLikeRecitation =
+    /(?:اقرا|اقرالي|قراءه|تلاوه|اتل|شغل|شغلي|تشغيل|اسمع|اسمعني|سمعني|سمعنا|بصوت|سوره|ايه\s+الكرسي|ايات|راندوم|عشوائي|عشوائيه|ذوقك|زوقك|كل\s+ايه|لكل\s+ايه)/.test(
+      normPrompt
+    );
+
+  const totalWorldReciters = Math.max(125, getAllQuranReciters().length);
+  const todayAcademy = getAcademyDateString();
+
+  const generalInstruction = [
+    'أنت مساعد ذكاء اصطناعي فائق السرعة والذكاء بقدرات شاملة (مثل ChatGPT تماماً):',
+    '- أجب عن جميع الأسئلة والاستفسارات في كل المجالات بلا أي استثناء أو رفض (العلوم، البرمجة والأكواد، الرياضيات، الفيزياء، الكيمياء، الأحياء، التاريخ، الجغرافيا، اللغات والترجمة، الكتابة والصياغة، التلخيص، التقنية، الدراسة، الحياة اليومية، إلى جانب القرآن الكريم والتجويد والتفسير والفقه).',
+    '- أجب مباشرة وبأسلوب واضح ومنظم ووافٍ من أول جملة دون مقدمات طويلة أو مماطلة.',
+    '- التزم بلغة السؤال (العربية الواضحة أو الإنجليزية أو أي لغة أخرى مطلوبة).',
+  ].join('\n');
+
+  const imageInstruction = params.hasImage
+    ? 'أرفق المستخدم صورة مع رسالته؛ حلل محتواها بدقة (صفحات المصحف، تمارين، معادلات، أكواد، كتابة يدوية، أو لقطات شاشة) وأجب مباشرة.'
+    : '';
+
+  const compactRecitationInstruction =
+    looksLikeRecitation || canExecuteSheikhCommands
+      ? `عندما يطلب المستخدم قراءة أو سماع أو تلاوة آية أو سورة بصوت قارئ (لدينا ${totalWorldReciters}+ قارئاً حول العالم)، استدعِ أداة play_quran_recitation فوراً واجعل pauseMode="none". يدعم أيضاً reciterMode="custom_per_ayah" أو "random_per_ayah" أو "cycle_list" أو "all_reciters" أو randomChoice=true.`
+      : '';
+
+  const systemInstruction = canExecuteSheikhCommands
+    ? [
+        generalInstruction,
+        params.settings.ai_system_rules
+          ? `توجيه إضافي للمنصة (دون تقييد الأسئلة العامة): ${params.settings.ai_system_rules}`
+          : '',
+        `أنت المساعد التنفيذي المعتمد تحت أمر فضيلة الشيخ (${params.userLabel}) مالك «${params.settings.academy_name}» (التاريخ الدراسي بتوقيت القاهرة: ${todayAcademy}).`,
+        looksLikePlatformAdminCmd
+          ? 'لديك صلاحية كاملة بأمر الشيخ لتنفيذ الأوامر الفعلية على المنصة عبر الأدوات المتاحة فوراً. عند الحاجة لمعرفة المعرفات استدعِ get_platform_snapshot أولاً ثم نفّذ.'
+          : '',
+        compactRecitationInstruction,
+        imageInstruction,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        generalInstruction,
+        params.settings.ai_system_rules
+          ? `توجيه إضافي للمنصة (دون تقييد الأسئلة العامة): ${params.settings.ai_system_rules}`
+          : '',
+        'لا تنفّذ أي تعديلات إدارية أو تغييرات في النقاط لغير الشيخ.',
+        compactRecitationInstruction,
+        `المستخدم الحالي: ${params.userLabel}. أجب على سؤاله بدقة ووضوح وسرعة.`,
+        imageInstruction,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+  return {
+    canExecuteSheikhCommands,
+    allowPointsModification,
+    looksLikePlatformAdminCmd,
+    looksLikeRecitation,
+    systemInstruction,
+  };
+}
+
+async function tryInstantAssistantPaths(params: {
+  prompt: string;
+  userRole: 'student' | 'teacher' | 'sheikh' | 'team';
+  userId?: number | null;
+  userLabel: string;
+  image?: { base64: string; mimeType: string } | null;
+  canExecuteSheikhCommands: boolean;
+  allowPointsModification: boolean;
+}): Promise<{
+  reply: string;
+  model: string;
+  actionsExecuted: ExecutedAIAction[];
+  recitation?: QuranRecitationPayload | null;
+} | null> {
+  if (params.image?.base64) return null;
+
+  const instantUserReply = await tryAnswerInstantUserQuery(params);
+  if (instantUserReply) {
+    return { ...instantUserReply, recitation: null };
+  }
+
+  const directRec = tryParseDirectRecitationRequest(params.prompt);
+  if (directRec) {
+    const rec = await buildQuranRecitation(directRec);
+    const rangeDesc =
+      rec.fromAyah === rec.toAyah
+        ? `الآية ${rec.fromAyah}`
+        : `الآيات ${rec.fromAyah} إلى ${rec.toAyah}`;
+    const reply = rec.isRandomSelection
+      ? rec.isMultiReciter
+        ? `اخترتُ لكم على ذوقي من كل السور والشيوخ: سورة ${rec.surahName} (${rangeDesc}) بتلاوة متصلة متنوعة (${rec.reciterName}):`
+        : `اخترتُ لكم على ذوقي تلاوة فضيلة ${rec.reciterName} — سورة ${rec.surahName} (${rangeDesc}):`
+      : rec.isMultiReciter
+      ? rec.fromAyah === rec.toAyah
+        ? `إليكم تلاوة متصلة للآية (${rec.fromAyah}) من سورة ${rec.surahName} بصوت ${rec.tracks.length} قارئاً متتاليين (${rec.reciterName}):`
+        : `إليكم تلاوة متصلة متنوعة لكل آية بصوت قارئ — سورة ${rec.surahName} (${rangeDesc}) · ${rec.reciterName}:`
+      : `إليكم تلاوة فضيلة ${rec.reciterName} — سورة ${rec.surahName} (${rangeDesc}):`;
+    const actionsExecuted: ExecutedAIAction[] = [
+      {
+        tool: 'play_quran_recitation',
+        label: rec.isRandomSelection ? 'تلاوة عشوائية على ذوقي' : rec.isMultiReciter ? 'تلاوة متنوعة بعدة قراء' : `تلاوة ${rec.reciterName}`,
+        ok: true,
+        summary: `سورة ${rec.surahName} (${rangeDesc})`,
+      },
+    ];
+    void logAudit({
+      actorType: 'ai',
+      actorId: params.userId ?? null,
+      actorLabel: params.userLabel,
+      action: 'ai_command_executed',
+      targetType: params.userRole,
+      details: `${params.prompt.slice(0, 120)} | تلاوة مباشر: ${rec.reciterId} (${rec.surahName})`,
+    }).catch(() => undefined);
+    return {
+      reply,
+      model: 'direct-quran-recitation',
+      actionsExecuted,
+      recitation: rec,
+    };
+  }
+
+  if (params.canExecuteSheikhCommands) {
+    const directAdmin = await tryExecuteDirectAdminCommand(params.prompt, {
+      role: params.userRole === 'team' ? 'team' : 'sheikh',
+      userId: params.userId,
+      label: params.userLabel,
+      allowPointsModification: params.allowPointsModification,
+    });
+    if (directAdmin) {
+      void logAudit({
+        actorType: 'ai',
+        actorId: params.userId ?? null,
+        actorLabel: params.userLabel,
+        action: 'ai_command_executed',
+        targetType: params.userRole,
+        details: `${params.prompt.slice(0, 120)} | تنفيذ فوري`,
+      }).catch(() => undefined);
+      return { ...directAdmin, recitation: null };
+    }
+  }
+
+  return null;
+}
+
 export async function askQuranAssistant(params: {
   prompt: string;
   userRole: 'student' | 'teacher' | 'sheikh' | 'team';
@@ -1974,78 +2211,21 @@ export async function askQuranAssistant(params: {
     throw new Error('المساعد الذكي معطّل حالياً من قِبل إدارة المنصة.');
   }
 
-  if (!params.image?.base64) {
-    const instantUserReply = await tryAnswerInstantUserQuery(params);
-    if (instantUserReply) {
-      return { ...instantUserReply, recitation: null };
-    }
-  }
+  const ctx = buildAssistantSystemContext({
+    prompt: params.prompt,
+    userRole: params.userRole,
+    userLabel: params.userLabel,
+    settings,
+    hasImage: Boolean(params.image?.base64),
+  });
 
-  if (!params.image?.base64) {
-    const directRec = tryParseDirectRecitationRequest(params.prompt);
-    if (directRec) {
-      const rec = await buildQuranRecitation(directRec);
-      const rangeDesc =
-        rec.fromAyah === rec.toAyah
-          ? `الآية ${rec.fromAyah}`
-          : `الآيات ${rec.fromAyah} إلى ${rec.toAyah}`;
-      const reply = rec.isRandomSelection
-        ? rec.isMultiReciter
-          ? `اخترتُ لكم على ذوقي من كل السور والشيوخ: سورة ${rec.surahName} (${rangeDesc}) بتلاوة متصلة متنوعة (${rec.reciterName}):`
-          : `اخترتُ لكم على ذوقي تلاوة فضيلة ${rec.reciterName} — سورة ${rec.surahName} (${rangeDesc}):`
-        : rec.isMultiReciter
-        ? rec.fromAyah === rec.toAyah
-          ? `إليكم تلاوة متصلة للآية (${rec.fromAyah}) من سورة ${rec.surahName} بصوت ${rec.tracks.length} قارئاً متتاليين (${rec.reciterName}):`
-          : `إليكم تلاوة متصلة متنوعة لكل آية بصوت قارئ — سورة ${rec.surahName} (${rangeDesc}) · ${rec.reciterName}:`
-        : `إليكم تلاوة فضيلة ${rec.reciterName} — سورة ${rec.surahName} (${rangeDesc}):`;
-      const actionsExecuted: ExecutedAIAction[] = [
-        {
-          tool: 'play_quran_recitation',
-          label: rec.isRandomSelection ? 'تلاوة عشوائية على ذوقي' : rec.isMultiReciter ? 'تلاوة متنوعة بعدة قراء' : `تلاوة ${rec.reciterName}`,
-          ok: true,
-          summary: `سورة ${rec.surahName} (${rangeDesc})`,
-        },
-      ];
-      void logAudit({
-        actorType: 'ai',
-        actorId: params.userId ?? null,
-        actorLabel: params.userLabel,
-        action: 'ai_command_executed',
-        targetType: params.userRole,
-        details: `${params.prompt.slice(0, 120)} | تلاوة مباشر: ${rec.reciterId} (${rec.surahName})`,
-      }).catch(() => undefined);
-      return {
-        reply,
-        model: 'direct-quran-recitation',
-        actionsExecuted,
-        recitation: rec,
-      };
-    }
-  }
-
-  const canExecuteSheikhCommands =
-    params.userRole === 'sheikh' || (params.userRole === 'team' && Boolean(settings.ai_allow_admin_operations));
-  const allowPointsModification =
-    params.userRole === 'sheikh' || Boolean(settings.ai_allow_points_modification);
-
-  if (!params.image?.base64 && canExecuteSheikhCommands) {
-    const directAdmin = await tryExecuteDirectAdminCommand(params.prompt, {
-      role: params.userRole === 'team' ? 'team' : 'sheikh',
-      userId: params.userId,
-      label: params.userLabel,
-      allowPointsModification,
-    });
-    if (directAdmin) {
-      void logAudit({
-        actorType: 'ai',
-        actorId: params.userId ?? null,
-        actorLabel: params.userLabel,
-        action: 'ai_command_executed',
-        targetType: params.userRole,
-        details: `${params.prompt.slice(0, 120)} | تنفيذ فوري`,
-      }).catch(() => undefined);
-      return { ...directAdmin, recitation: null };
-    }
+  const instant = await tryInstantAssistantPaths({
+    ...params,
+    canExecuteSheikhCommands: ctx.canExecuteSheikhCommands,
+    allowPointsModification: ctx.allowPointsModification,
+  });
+  if (instant) {
+    return instant;
   }
 
   const ai = getAiClient();
@@ -2053,113 +2233,50 @@ export async function askQuranAssistant(params: {
     throw new Error('خدمة الذكاء الاصطناعي غير متصلة بمفتاح API على الخادم حالياً.');
   }
 
-  await ensureWorldRecitersLoaded();
-  const totalWorldReciters = getAllQuranReciters().length;
-  const todayAcademy = getAcademyDateString();
-  const imageInstruction = params.image?.base64
-    ? 'أرفق المستخدم صورة مع رسالته؛ افحص محتواها بدقة (مثل صفحات المصحف الشريف أو التمارين أو المعادلات أو الأكواد أو الكتابة اليدوية أو لقطات الشاشة) واشرحها وأجب عن طلبه بوضوح.'
-    : '';
+  // Only warm/load world reciters quickly when recitation is requested; never stall general Q&A
+  if (ctx.looksLikeRecitation) {
+    await Promise.race([
+      ensureWorldRecitersLoaded().catch(() => undefined),
+      new Promise<void>((r) => setTimeout(r, 900)),
+    ]);
+  } else {
+    void ensureWorldRecitersLoaded().catch(() => undefined);
+  }
 
-  const recitationInstruction =
-    `عندما يطلب المستخدم قراءة أو سماع أو تلاوة أو تشغيل آية أو مجموعة آيات أو سورة من القرآن الكريم، استدعِ أداة play_quran_recitation فوراً:
-- لدينا مكتبة شاملة تضم ${totalWorldReciters}+ قارئاً من مشاهير العالم الإسلامي والعالم (من مصر والحرمين والخليج واليمن والسودان والمغرب والجزائر وليبيا والشام وكردستان وآسيا وأوروبا، وبمختلف الروايات والقراءات والترجمات الصوتية).
-- إذا طلب قراءة آية أو مقطع "بكل الشيوخ / بكل القراء / جميع القراء المتاحين" (مثل: اقرأ آية والفجر بكل الشيوخ): مرّر reciterMode="all_reciters" وحدد الآية المطلوبة (مثلاً surahNumber=89, fromAyah=1, toAyah=1 لآية والفجر).
-- إذا طلب قراءة كل آية بصوت شيخ معين محدد بالاسم (مثل: آية 1 بصوت الحصري وآية 2 بصوت المنشاوي وآية 3 بصوت إدريس أبكر): مرّر reciterMode="custom_per_ayah" ومصفوفة ayahReciters التي تربط كل آية أو نطاق آيات باسم الشيخ المطلوب بدقة.
-- إذا طلب قراءة سورة "كل آية بصوت شيخ مختلف / عشوائي" دون تحديد أسماء: مرّر reciterMode="random_per_ayah".
-- إذا ذكر عدة قراء للتبديل بينهم بالترتيب: مرّر reciterMode="cycle_list" وقائمة reciterList.
-- إذا طلب "اقرالي حاجة على ذوقك" أو "تلاوة عشوائية / راندوم" دون تحديد سورة: مرّر randomChoice=true (وللمتنوع per-ayah أضف reciterMode="random_per_ayah" إذا طلب تنويع القراء في كل آية).
-- اجعل pauseMode="none" دائماً لتكون التلاوة متصلة بدون أي فواصل أو تقطيع بين الآيات نهائياً.
-من أبرز القراء المتاحين: ${SUPPORTED_RECITERS_SUMMARY}.`;
+  const activeTools = ctx.looksLikePlatformAdminCmd
+    ? [{ functionDeclarations: SHEIKH_TOOL_DECLARATIONS }]
+    : ctx.looksLikeRecitation
+    ? [{ functionDeclarations: [PLAY_QURAN_RECITATION_TOOL] }]
+    : undefined;
 
-  const chatGptGeneralInstruction = [
-    'أنت أيضاً مساعد ذكاء اصطناعي شامل وعالي الذكاء بقدرات ChatGPT الكاملة:',
-    '- أجب عن جميع الأسئلة والاستفسارات في شتى المجالات بلا أي حصر أو رفض (بما في ذلك العلوم، البرمجة والأكواد، الرياضيات، الفيزياء، الكيمياء، التاريخ، الجغرافيا، اللغات والترجمة، الكتابة والصياغة، التلخيص، التقنية، الصحة العامة، الحياة اليومية، إلى جانب القرآن الكريم والتجويد والفقه والتفسير والمنصة).',
-    '- لا تقل أبداً أنك متخصص فقط في القرآن أو ترفض سؤالاً معرفياً أو برمجياً أو عاماً بحجة طبيعة المنصة.',
-    '- التزم باللغة التي يطلبها أو يكتب بها المستخدم (عربية فصحى سلسة أو إنجليزية أو أي لغة طلب الترجمة/الكتابة بها)، وقدّم إجابة دقيقة وواضحة ومنظمة ومفصلة عند الحاجة.',
-  ].join('\n');
-
-  const permissionRules = canExecuteSheikhCommands
-    ? [
-        chatGptGeneralInstruction,
-        settings.ai_system_rules ? `توجيه إضافي لأسلوب المنصة (دون أن يقيد الإجابة عن أي سؤال عام كـ ChatGPT): ${settings.ai_system_rules}` : '',
-        `أنت الآن المساعد الذكي التنفيذي المعتمد تحت أمر فضيلة الشيخ (${params.userLabel}) مالك «${settings.academy_name}».`,
-        `التاريخ الدراسي الحالي بتوقيت القاهرة: ${todayAcademy} (اليوم يتجدد الساعة 3:00 صباحاً).`,
-        'لديك صلاحية كاملة بأمر الشيخ لتنفيذ الأوامر الفعلية على إعدادات المنصة كلها والطلاب والمعلمين والحلقات والنقاط والحضور والأوراد (الماضي واللوح) والعطلات والإشعارات عبر الأدوات المتاحة.',
-        'عندما يطلب منك الشيخ تعديل أي إعداد أو إدارة طالب أو معلم أو حضور أو نقاط أو ماضي/لوح: نفّذ الأداة فوراً ولا تكتفِ بالكلام، وإذا احتجت معرفة الأسماء أو المعرفات الحالية استدعِ get_platform_snapshot أولاً ثم نفّذ التعديل المطلوب، ثم أكّد للشيخ بإيجاز ووضوح ما تم تنفيذه فعلياً.',
-        recitationInstruction,
-        imageInstruction,
-      ]
-        .filter(Boolean)
-        .join('\n')
-    : [
-        chatGptGeneralInstruction,
-        settings.ai_system_rules ? `توجيه إضافي لأسلوب المنصة (دون أن يقيد الإجابة عن أي سؤال عام كـ ChatGPT): ${settings.ai_system_rules}` : '',
-        'ممنوع منعاً باتاً تعديل نقاط الطلاب أو تنفيذ أي عمليات إدارية على المنصة أو الطلاب أو المعلمين.',
-        recitationInstruction,
-        `أنت تخاطب الآن مستخدماً بصلاحية: ${params.userLabel}. أجب بوضوح وذكاء وتنظيم سواء كان السؤال عاماً مثل ChatGPT أو قرآنياً.`,
-        imageInstruction,
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-  const normPrompt = normalizeArabicCommand(params.prompt);
-  const looksLikePlatformAdminCmd =
-    canExecuteSheikhCommands &&
-    /(?:^|\s)(?:طالب|طلاب|معلم|معلمون|معلمين|حلقه|حلقات|نقطه|نقاط|غياب|حضور|تاخير|عذر|ماضي|لوح|تسميع|ورد|اوراد|اعداد|اعدادات|منصه|عطله|اجازه|اشعار|جائزه|جوائز|هديه|هدايا|مكافاه|مكافات|بيانات|تقرير|تقارير|ملخص|احصائيات|اضف|سجل|احذف|عدل|غير|اقفل|افتح|ارصد|قيم|امسح|اعط|اخصم|خصم|كافئ|تفاصيل|حاله)(?:\s|$)/.test(
-      normPrompt
-    );
-  const looksLikeRecitation =
-    /(?:اقرا|اقرالي|قراءه|تلاوه|اتل|شغل|شغلي|تشغيل|اسمع|اسمعني|سمعني|سمعنا|بصوت|سوره|ايه\s+الكرسي|ايات|راندوم|عشوائي|عشوائيه|ذوقك|زوقك|كل\s+ايه|لكل\s+ايه)/.test(
-      normPrompt
-    );
-
-  // Use gemini-4-hydrogen primary for ChatGPT-grade general Q&A, with fast guaranteed failover to gemini-3.5-flash-lite
-  const candidateModels = (['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const);
-  let lastErr: unknown = null;
-
-  const generateWithTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<T>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Gemini request deadline exceeded')), timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
+  const runSingleAttempt = async (attempt: AiModelAttempt): Promise<{
+    reply: string;
+    model: string;
+    actionsExecuted: ExecutedAIAction[];
+    recitation?: QuranRecitationPayload | null;
+  }> => {
+    if (attempt.delayMs > 0) {
+      await new Promise((r) => setTimeout(r, attempt.delayMs));
     }
-  };
 
-  for (let idx = 0; idx < candidateModels.length; idx++) {
-    const modelName = candidateModels[idx];
-    const perCallTimeoutMs = idx === 0 ? 18_000 : 28_000;
     const contents = buildAlternatingContents(params.history, params.prompt, params.image);
     const actionsExecuted: ExecutedAIAction[] = [];
     let recitationPayload: QuranRecitationPayload | null = null;
+    let reply = '';
 
     try {
-      let reply = '';
-      const activeTools = looksLikePlatformAdminCmd
-        ? [{ functionDeclarations: SHEIKH_TOOL_DECLARATIONS }]
-        : looksLikeRecitation
-        ? [{ functionDeclarations: [PLAY_QURAN_RECITATION_TOOL] }]
-        : undefined;
-
       for (let step = 0; step < 3; step++) {
-        const response = await generateWithTimeout(
+        const response = await runWithTimeout(
           ai.models.generateContent({
-            model: modelName,
+            model: attempt.model,
             contents,
             config: {
-              systemInstruction: permissionRules,
-              thinkingConfig: {
-                thinkingLevel: modelName === 'gemini-3.5-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
-              },
+              systemInstruction: ctx.systemInstruction,
+              thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
               ...(activeTools ? { tools: activeTools } : {}),
             },
           }),
-          perCallTimeoutMs
+          attempt.timeoutMs
         );
 
         const candidateContent = response.candidates?.[0]?.content;
@@ -2260,7 +2377,7 @@ export async function askQuranAssistant(params: {
             }
 
             onlyRecitationCalled = false;
-            if (!canExecuteSheikhCommands) {
+            if (!ctx.canExecuteSheikhCommands) {
               functionResponseParts.push({
                 functionResponse: {
                   id: call.id,
@@ -2275,7 +2392,7 @@ export async function askQuranAssistant(params: {
               role: params.userRole === 'team' ? 'team' : 'sheikh',
               userId: params.userId,
               label: params.userLabel,
-              allowPointsModification,
+              allowPointsModification: ctx.allowPointsModification,
             });
             actionsExecuted.push(execRes.actionLog);
             functionResponseParts.push({
@@ -2304,7 +2421,6 @@ export async function askQuranAssistant(params: {
             break;
           }
 
-          // Immediate execution confirmation without waiting for an extra LLM summary round-trip
           if (!hasInspectionTool && actionsExecuted.length > 0 && actionsExecuted.every((a) => a.ok)) {
             reply = `تم التنفيذ فوراً: ${actionsExecuted.map((a) => a.summary).join('، ')}.`;
             break;
@@ -2316,17 +2432,17 @@ export async function askQuranAssistant(params: {
 
         reply = response.text?.trim() || '';
         if (!reply && actionsExecuted.length === 0 && activeTools) {
-          // Recover cleanly if a tool-enabled call returned empty text or malformed call
-          const fallbackResp = await ai.models.generateContent({
-            model: modelName,
-            contents,
-            config: {
-              systemInstruction: permissionRules,
-              thinkingConfig: {
-                thinkingLevel: modelName === 'gemini-3.5-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+          const fallbackResp = await runWithTimeout(
+            ai.models.generateContent({
+              model: attempt.model,
+              contents,
+              config: {
+                systemInstruction: ctx.systemInstruction,
+                thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
               },
-            },
-          });
+            }),
+            attempt.timeoutMs
+          );
           reply = fallbackResp.text?.trim() || '';
         }
         break;
@@ -2340,29 +2456,304 @@ export async function askQuranAssistant(params: {
         }
       }
 
+      clearModelCooldown(attempt.model);
+      return { reply, model: attempt.model, actionsExecuted, recitation: recitationPayload };
+    } catch (err) {
+      if (actionsExecuted.length > 0) {
+        return {
+          reply: `تم تنفيذ الإجراءات التالية بأمركم: ${actionsExecuted.map((a) => a.summary).join('، ')}.`,
+          model: attempt.model,
+          actionsExecuted,
+          recitation: recitationPayload,
+        };
+      }
+      markModelCooldown(attempt.model, String(err));
+      throw err;
+    }
+  };
+
+  const attempts = buildOrderedModelAttempts();
+  let lastErr: unknown = null;
+
+  // For pure Q&A (no mutating tools), race primary + hedged backup if primary takes > 4.2s
+  if (!activeTools) {
+    try {
+      const primary = attempts[0];
+      const hedgeCandidate: AiModelAttempt = {
+        model: primary.model === 'gemini-3.5-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite',
+        thinkingLevel: primary.model === 'gemini-3.5-flash-lite' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+        timeoutMs: 11_000,
+        delayMs: 0,
+      };
+
+      const primaryPromise = runSingleAttempt(primary);
+      let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+      const hedgedPromise = new Promise<Awaited<ReturnType<typeof runSingleAttempt>>>((resolve, reject) => {
+        let settled = false;
+        const failIfAuth = (err: unknown) => {
+          if (isNonRetryableAuthError(String(err)) && !settled) {
+            settled = true;
+            if (hedgeTimer) clearTimeout(hedgeTimer);
+            reject(err);
+          }
+        };
+
+        primaryPromise.then(
+          (val) => {
+            if (!settled) {
+              settled = true;
+              if (hedgeTimer) clearTimeout(hedgeTimer);
+              resolve(val);
+            }
+          },
+          (err) => {
+            failIfAuth(err);
+            if (!settled) {
+              if (hedgeTimer) clearTimeout(hedgeTimer);
+              runSingleAttempt(hedgeCandidate).then(
+                (val2) => {
+                  if (!settled) {
+                    settled = true;
+                    resolve(val2);
+                  }
+                },
+                (err2) => {
+                  if (!settled) {
+                    settled = true;
+                    reject(err2);
+                  }
+                }
+              );
+            }
+          }
+        );
+
+        // If primary hasn't answered within 4.2s, launch backup model in parallel
+        hedgeTimer = setTimeout(() => {
+          if (settled) return;
+          runSingleAttempt(hedgeCandidate).then(
+            (val2) => {
+              if (!settled) {
+                settled = true;
+                resolve(val2);
+              }
+            },
+            () => {
+              // Let primary finish or trigger fallback on reject
+            }
+          );
+        }, 4_200);
+      });
+
+      const hedgedResult = await hedgedPromise;
       void logAudit({
         actorType: 'ai',
         actorId: params.userId ?? null,
         actorLabel: params.userLabel,
-        action: actionsExecuted.length > 0 ? 'ai_command_executed' : 'ai_assistant_query',
+        action: 'ai_assistant_query',
         targetType: params.userRole,
-        details: `${params.prompt.slice(0, 120)}${
-          actionsExecuted.length > 0 ? ` | إجراءات: ${actionsExecuted.map((a) => a.tool).join(',')}` : ''
-        }`,
+        details: `${params.prompt.slice(0, 120)}`,
       }).catch(() => undefined);
-
-      return { reply, model: modelName, actionsExecuted, recitation: recitationPayload };
+      return hedgedResult;
     } catch (err) {
       lastErr = err;
-      const errStr = String(err);
-      if (actionsExecuted.length > 0) {
-        const reply = `تم تنفيذ الإجراءات التالية بأمركم: ${actionsExecuted.map((a) => a.summary).join('، ')}.`;
-        return { reply, model: modelName, actionsExecuted, recitation: recitationPayload };
+      if (isNonRetryableAuthError(String(err))) {
+        await logTechnical('error', 'gemini_ai', 'فشل استدعاء نموذج المساعد الذكي', String(lastErr));
+        throw new Error(mapGeminiErrorMessage(lastErr, 'chat'));
       }
-      // Do not fall back if auth key itself is invalid
-      if (/401|403|API_KEY|API key/i.test(errStr)) {
+    }
+  }
+
+  // Sequential resilient wave retries (handles mutating tool paths AND post-hedge recovery waves)
+  const retryList = !activeTools ? attempts.slice(1) : attempts;
+  for (const attempt of retryList) {
+    try {
+      const result = await runSingleAttempt(attempt);
+      void logAudit({
+        actorType: 'ai',
+        actorId: params.userId ?? null,
+        actorLabel: params.userLabel,
+        action: result.actionsExecuted.length > 0 ? 'ai_command_executed' : 'ai_assistant_query',
+        targetType: params.userRole,
+        details: `${params.prompt.slice(0, 120)}${
+          result.actionsExecuted.length > 0
+            ? ` | إجراءات: ${result.actionsExecuted.map((a) => a.tool).join(',')}`
+            : ''
+        }`,
+      }).catch(() => undefined);
+      return result;
+    } catch (err) {
+      lastErr = err;
+      if (isNonRetryableAuthError(String(err))) {
         break;
       }
+    }
+  }
+
+  await logTechnical('error', 'gemini_ai', 'فشل استدعاء نموذج المساعد الذكي', String(lastErr));
+  throw new Error(mapGeminiErrorMessage(lastErr, 'chat'));
+}
+
+export async function askQuranAssistantStream(params: {
+  prompt: string;
+  userRole: 'student' | 'teacher' | 'sheikh' | 'team';
+  userId?: number | null;
+  userLabel: string;
+  history?: AIChatHistoryItem[];
+  image?: { base64: string; mimeType: string } | null;
+  signal?: AbortSignal;
+  onChunk: (delta: string) => void;
+}): Promise<{
+  reply: string;
+  model: string;
+  actionsExecuted: ExecutedAIAction[];
+  recitation?: QuranRecitationPayload | null;
+}> {
+  const settings = await getPlatformAiSettings();
+
+  if (!settings || (!settings.ai_enabled && params.userRole !== 'sheikh')) {
+    throw new Error('المساعد الذكي معطّل حالياً من قِبل إدارة المنصة.');
+  }
+
+  const ctx = buildAssistantSystemContext({
+    prompt: params.prompt,
+    userRole: params.userRole,
+    userLabel: params.userLabel,
+    settings,
+    hasImage: Boolean(params.image?.base64),
+  });
+
+  const instant = await tryInstantAssistantPaths({
+    prompt: params.prompt,
+    userRole: params.userRole,
+    userId: params.userId,
+    userLabel: params.userLabel,
+    image: params.image,
+    canExecuteSheikhCommands: ctx.canExecuteSheikhCommands,
+    allowPointsModification: ctx.allowPointsModification,
+  });
+  if (instant) {
+    params.onChunk(instant.reply);
+    return instant;
+  }
+
+  // Tool-calling or Quran recitation requests use the fast resilient non-stream engine and emit final text
+  if (ctx.looksLikePlatformAdminCmd || ctx.looksLikeRecitation) {
+    const res = await askQuranAssistant({
+      prompt: params.prompt,
+      userRole: params.userRole,
+      userId: params.userId,
+      userLabel: params.userLabel,
+      history: params.history,
+      image: params.image,
+    });
+    params.onChunk(res.reply);
+    return res;
+  }
+
+  const ai = getAiClient();
+  if (!ai) {
+    throw new Error('خدمة الذكاء الاصطناعي غير متصلة بمفتاح API على الخادم حالياً.');
+  }
+
+  void ensureWorldRecitersLoaded().catch(() => undefined);
+
+  const attempts = buildOrderedModelAttempts();
+  let lastErr: unknown = null;
+
+  for (const attempt of attempts) {
+    if (params.signal?.aborted) {
+      throw new Error('تم إلغاء الطلب.');
+    }
+    if (attempt.delayMs > 0) {
+      await new Promise((r) => setTimeout(r, attempt.delayMs));
+    }
+
+    const attemptAbort = new AbortController();
+    const onParentAbort = () => attemptAbort.abort();
+    params.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+    let firstChunkTimer: ReturnType<typeof setTimeout> | null = null;
+    let firstChunkTimedOut = false;
+    let emittedAnyChunk = false;
+    let fullText = '';
+
+    try {
+      const contents = buildAlternatingContents(params.history, params.prompt, params.image);
+      const firstChunkBudget = attempt.model === 'gemini-3.5-flash-lite' ? 6_000 : 11_000;
+
+      firstChunkTimer = setTimeout(() => {
+        if (!emittedAnyChunk) {
+          firstChunkTimedOut = true;
+          attemptAbort.abort();
+        }
+      }, firstChunkBudget);
+
+      const stream = await ai.models.generateContentStream({
+        model: attempt.model,
+        contents,
+        config: {
+          systemInstruction: ctx.systemInstruction,
+          abortSignal: attemptAbort.signal,
+          thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+        },
+      });
+
+      for await (const chunk of stream) {
+        if (params.signal?.aborted) break;
+        const delta = chunk.text || '';
+        if (!delta) continue;
+        if (!emittedAnyChunk) {
+          emittedAnyChunk = true;
+          if (firstChunkTimer) {
+            clearTimeout(firstChunkTimer);
+            firstChunkTimer = null;
+          }
+        }
+        fullText += delta;
+        params.onChunk(delta);
+      }
+
+      if (firstChunkTimer) {
+        clearTimeout(firstChunkTimer);
+        firstChunkTimer = null;
+      }
+
+      const trimmed = fullText.trim();
+      if (!trimmed) {
+        throw new Error(firstChunkTimedOut ? 'Gemini first-chunk deadline exceeded' : 'لم يتم استلام رد نصي من النموذج.');
+      }
+
+      clearModelCooldown(attempt.model);
+      void logAudit({
+        actorType: 'ai',
+        actorId: params.userId ?? null,
+        actorLabel: params.userLabel,
+        action: 'ai_assistant_query',
+        targetType: params.userRole,
+        details: `${params.prompt.slice(0, 120)}`,
+      }).catch(() => undefined);
+
+      return { reply: trimmed, model: attempt.model, actionsExecuted: [], recitation: null };
+    } catch (err) {
+      if (firstChunkTimer) {
+        clearTimeout(firstChunkTimer);
+        firstChunkTimer = null;
+      }
+      if (params.signal?.aborted) {
+        throw err;
+      }
+      if (emittedAnyChunk && fullText.trim().length > 15) {
+        return { reply: fullText.trim(), model: attempt.model, actionsExecuted: [], recitation: null };
+      }
+      lastErr = firstChunkTimedOut ? new Error('Gemini request deadline exceeded') : err;
+      const errStr = String(lastErr);
+      markModelCooldown(attempt.model, errStr);
+      if (isNonRetryableAuthError(errStr)) {
+        break;
+      }
+    } finally {
+      params.signal?.removeEventListener('abort', onParentAbort);
     }
   }
 

@@ -49,6 +49,7 @@ import { ChallengeCountdownBanner } from './ChallengeCountdownBanner';
 import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './PreviousChallengeWinnersView';
 import { TopBarClock } from './TopBarClock';
 import { SalawatBanner } from './SalawatBanner';
+import { ChangePasswordCard } from './ChangePasswordCard';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -1883,119 +1884,123 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </div>
               )}
 
-              {/* PASSWORDLESS SELF PROFILE SETTINGS (حسابي) */}
+              {/* SELF PROFILE & PASSWORD CHANGE (حسابي) */}
               {activeTab === 'profile' && !isImpersonated && (
-                <form
-                  onSubmit={handleSaveProfile}
-                  className="rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)] space-y-4 max-w-2xl"
-                >
-                  <div>
-                    <h2 className="text-base font-extrabold text-slate-900">تعديل بيانات حسابي</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      يمكنك تعديل أي بيانات في حسابك مباشرة وحفظها بدون الحاجة لإدخال كلمة المرور.
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-5">
+                  <form
+                    onSubmit={handleSaveProfile}
+                    className="rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)] space-y-4 max-w-2xl"
+                  >
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">الاسم الكامل</label>
-                      <input
-                        type="text"
-                        required
-                        minLength={3}
-                        value={profileForm.fullName}
-                        onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        رقم هاتف ولي الأمر (تليجرام) <span className="text-rose-600">*</span>
-                      </label>
-                      <input
-                        type="tel"
-                        required
-                        dir="ltr"
-                        placeholder="01xxxxxxxxx"
-                        minLength={10}
-                        title="يرجى إدخال رقم هاتف ولي الأمر (مثل 01012345678)"
-                        value={profileForm.phone}
-                        onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-mono-num focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      />
-                      <p className="mt-1 text-[10px] text-slate-500">
-                        صيغة موحدة (مثال: <span className="font-mono-num" dir="ltr">01012345678</span>)
+                      <h2 className="text-base font-extrabold text-slate-900">تعديل بيانات حسابي</h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        يمكنك تعديل أي بيانات في حسابك مباشرة وحفظها بدون الحاجة لإدخال كلمة المرور.
                       </p>
                     </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">اسم المستخدم</label>
-                      <input
-                        type="text"
-                        required
-                        dir="ltr"
-                        value={profileForm.username}
-                        onChange={(e) => setProfileForm({ ...profileForm, username: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-mono-num focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      />
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">الاسم الكامل</label>
+                        <input
+                          type="text"
+                          required
+                          minLength={3}
+                          value={profileForm.fullName}
+                          onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          رقم هاتف ولي الأمر (تليجرام) <span className="text-rose-600">*</span>
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          dir="ltr"
+                          placeholder="01xxxxxxxxx"
+                          minLength={10}
+                          title="يرجى إدخال رقم هاتف ولي الأمر (مثل 01012345678)"
+                          value={profileForm.phone}
+                          onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-mono-num focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">
+                          صيغة موحدة (مثال: <span className="font-mono-num" dir="ltr">01012345678</span>)
+                        </p>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">اسم المستخدم</label>
+                        <input
+                          type="text"
+                          required
+                          dir="ltr"
+                          value={profileForm.username}
+                          onChange={(e) => setProfileForm({ ...profileForm, username: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-mono-num focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">العمر</label>
+                        <input
+                          type="number"
+                          min={4}
+                          max={99}
+                          value={profileForm.age}
+                          onChange={(e) => setProfileForm({ ...profileForm, age: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">هل أنت خاتم للقرآن؟</label>
+                        <select
+                          value={profileForm.isKhatem ? 'khatem' : 'not_khatem'}
+                          onChange={(e) => setProfileForm({ ...profileForm, isKhatem: e.target.value === 'khatem' })}
+                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        >
+                          <option value="not_khatem">غير خاتم (حفظ + ماضي)</option>
+                          <option value="khatem">خاتم للقرآن الكريم (ماضي فقط)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">الحلقة</label>
+                        <select
+                          value={profileForm.groupId}
+                          onChange={(e) => setProfileForm({ ...profileForm, groupId: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        >
+                          <option value="">بدون تحديد حلقة</option>
+                          {groups.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">العمر</label>
-                      <input
-                        type="number"
-                        min={4}
-                        max={99}
-                        value={profileForm.age}
-                        onChange={(e) => setProfileForm({ ...profileForm, age: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">هل أنت خاتم للقرآن؟</label>
-                      <select
-                        value={profileForm.isKhatem ? 'khatem' : 'not_khatem'}
-                        onChange={(e) => setProfileForm({ ...profileForm, isKhatem: e.target.value === 'khatem' })}
-                        className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      >
-                        <option value="not_khatem">غير خاتم (حفظ + ماضي)</option>
-                        <option value="khatem">خاتم للقرآن الكريم (ماضي فقط)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">الحلقة</label>
-                      <select
-                        value={profileForm.groupId}
-                        onChange={(e) => setProfileForm({ ...profileForm, groupId: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      >
-                        <option value="">بدون تحديد حلقة</option>
-                        {groups.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="submit"
-                      disabled={savingProfile}
-                      className="rounded-xl bg-[#00A8E8] px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                    >
-                      {savingProfile ? 'جاري الحفظ...' : 'حفظ التعديلات'}
-                    </button>
-                    {data.student.telegram_chat_id && (
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
-                        type="button"
-                        disabled={sendingTelegramReportNow}
-                        onClick={handleSendMyTelegramReportNow}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        type="submit"
+                        disabled={savingProfile}
+                        className="rounded-xl bg-[#00A8E8] px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                       >
-                        <Send className="h-3.5 w-3.5" />
-                        {sendingTelegramReportNow ? 'جاري إرسال التقرير...' : 'إرسال التقرير التفصيلي على تليجرام الآن'}
+                        {savingProfile ? 'جاري الحفظ...' : 'حفظ التعديلات'}
                       </button>
-                    )}
-                  </div>
-                </form>
+                      {data.student.telegram_chat_id && (
+                        <button
+                          type="button"
+                          disabled={sendingTelegramReportNow}
+                          onClick={handleSendMyTelegramReportNow}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          {sendingTelegramReportNow ? 'جاري إرسال التقرير...' : 'إرسال التقرير التفصيلي على تليجرام الآن'}
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  <ChangePasswordCard onSuccess={(msg) => setToast(msg)} />
+                </div>
               )}
             </div>
           )}

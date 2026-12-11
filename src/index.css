@@ -3,24 +3,29 @@
 
 @layer base {
   :root {
-    --font-sans: 'Cairo', system-ui, sans-serif;
-    --font-display: 'Cairo', system-ui, sans-serif;
-    --font-mono: 'IBM Plex Mono', monospace;
+    --font-sans: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-display: 'Tajawal', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', 'IBM Plex Sans Arabic', monospace;
   }
 
   html, body {
     font-family: var(--font-sans);
     direction: rtl;
     background-color: #F4FAFD;
+    letter-spacing: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
-  .font-display {
+  h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+    letter-spacing: 0;
   }
 
   .font-mono-num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
   }
 }
 

@@ -74,6 +74,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { ChallengeCountdownBanner } from './ChallengeCountdownBanner';
 import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './PreviousChallengeWinnersView';
 import { TopBarClock } from './TopBarClock';
+import { ChangePasswordCard } from './ChangePasswordCard';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -5396,79 +5397,83 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
-              {/* PASSWORDLESS SELF PROFILE FOR SHEIKH & TEACHER */}
+              {/* SELF PROFILE & PASSWORD CHANGE FOR SHEIKH & TEACHER */}
               {section === 'profile' && !isTeam && (
-                <form
-                  onSubmit={handleSaveProfile}
-                  className="max-w-2xl rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)] space-y-4"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E1F4FD] text-[#0096D6]">
-                      <UserCog className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <h2 className="text-base font-extrabold text-slate-900">تعديل بيانات حسابي</h2>
-                      <p className="text-xs text-slate-500">يمكنك تغيير أي بيان في حسابك مباشرة دون الحاجة لإدخال كلمة المرور.</p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">الاسم الكامل</label>
-                      <input
-                        type="text"
-                        required
-                        minLength={3}
-                        value={profileForm.fullName}
-                        onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">رقم الهاتف</label>
-                      <input
-                        type="tel"
-                        required
-                        dir="ltr"
-                        value={profileForm.phone}
-                        onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
-                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                      />
-                    </div>
-                    {isTeacher && (
-                      <>
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">التخصص / الإجازة</label>
-                          <input
-                            type="text"
-                            value={profileForm.specialization}
-                            onChange={(e) => setProfileForm({ ...profileForm, specialization: e.target.value })}
-                            className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">سنوات الخبرة</label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={60}
-                            value={profileForm.experienceYears}
-                            onChange={(e) => setProfileForm({ ...profileForm, experienceYears: e.target.value })}
-                            className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={profileSaving}
-                    className="rounded-xl bg-[#00A8E8] px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer"
+                <div className="space-y-5">
+                  <form
+                    onSubmit={handleSaveProfile}
+                    className="max-w-2xl rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)] space-y-4"
                   >
-                    {profileSaving ? 'جاري الحفظ...' : 'حفظ التعديلات'}
-                  </button>
-                </form>
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E1F4FD] text-[#0096D6]">
+                        <UserCog className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-base font-extrabold text-slate-900">تعديل بيانات حسابي</h2>
+                        <p className="text-xs text-slate-500">يمكنك تغيير أي بيان في حسابك مباشرة دون الحاجة لإدخال كلمة المرور.</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">الاسم الكامل</label>
+                        <input
+                          type="text"
+                          required
+                          minLength={3}
+                          value={profileForm.fullName}
+                          onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">رقم الهاتف</label>
+                        <input
+                          type="tel"
+                          required
+                          dir="ltr"
+                          value={profileForm.phone}
+                          onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                          className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      {isTeacher && (
+                        <>
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">التخصص / الإجازة</label>
+                            <input
+                              type="text"
+                              value={profileForm.specialization}
+                              onChange={(e) => setProfileForm({ ...profileForm, specialization: e.target.value })}
+                              className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">سنوات الخبرة</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={60}
+                              value={profileForm.experienceYears}
+                              onChange={(e) => setProfileForm({ ...profileForm, experienceYears: e.target.value })}
+                              className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={profileSaving}
+                      className="rounded-xl bg-[#00A8E8] px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer"
+                    >
+                      {profileSaving ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                    </button>
+                  </form>
+
+                  <ChangePasswordCard onSuccess={(msg) => showSuccess(msg)} />
+                </div>
               )}
 
               {/* TELEGRAM BOT LINKING & AUTOMATED REPORTS */}

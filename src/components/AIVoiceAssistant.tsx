@@ -11,6 +11,7 @@ import {
   Mic,
   Pause,
   Play,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -20,7 +21,11 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api';
+import { apiRequest, getImpersonationId, getMemoryToken } from '../lib/api';
+
+const AI_API_BASE = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
+).replace(/\/+$/, '');
 
 interface ExecutedAction {
   tool: string;
@@ -71,6 +76,8 @@ interface ChatItem {
   viaVoice?: boolean;
   imageDataUrl?: string | null;
   failed?: boolean;
+  streaming?: boolean;
+  retryPrompt?: { text: string; image?: PendingImageAttachment | null };
   actions?: ExecutedAction[];
   recitation?: QuranRecitationPayload | null;
   audioBase64?: string | null;
@@ -1009,70 +1016,233 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     setCameraOpen(false);
   };
 
-  const sendTextPrompt = async (textToSend: string) => {
+  const sendTextPrompt = async (
+    textToSend: string,
+    overrideImage?: PendingImageAttachment | null,
+    retryUserMsgId?: string
+  ) => {
     const clean = textToSend.trim();
-    const attached = pendingImage;
+    const attached = overrideImage !== undefined ? overrideImage : pendingImage;
     if ((!clean && !attached) || sending || isDisabledForUser) return;
 
     const displayText = clean || 'اقرأ هذه الصورة وساعدني فيما فيها.';
     setLocalError(null);
     const historySnapshot = buildHistoryPayload();
-    const userMsgId = `u_${Date.now()}`;
-    const userMsg: ChatItem = {
-      id: userMsgId,
-      role: 'user',
-      text: displayText,
-      imageDataUrl: attached?.previewDataUrl || null,
-      createdAt: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, userMsg]);
-    setPrompt('');
-    setPendingImage(null);
+    const userMsgId = retryUserMsgId || `u_${Date.now()}`;
+    const assistantMsgId = `a_${Date.now() + 1}`;
+
+    if (retryUserMsgId) {
+      setMessages((prev) => [
+        ...prev.map((m) =>
+          m.id === retryUserMsgId ? { ...m, failed: false, retryPrompt: undefined } : m
+        ),
+        {
+          id: assistantMsgId,
+          role: 'assistant',
+          text: '',
+          streaming: true,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    } else {
+      const userMsg: ChatItem = {
+        id: userMsgId,
+        role: 'user',
+        text: displayText,
+        imageDataUrl: attached?.previewDataUrl || null,
+        createdAt: new Date().toISOString(),
+      };
+      const placeholderAssistant: ChatItem = {
+        id: assistantMsgId,
+        role: 'assistant',
+        text: '',
+        streaming: true,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
+      setPrompt('');
+      setPendingImage(null);
+    }
+
     setSending(true);
 
-    try {
-      const res = await apiRequest<{
-        reply: string;
-        actionsExecuted?: ExecutedAction[];
-        recitation?: QuranRecitationPayload | null;
-        audioBase64?: string | null;
-      }>('/api/ai/ask', {
-        method: 'POST',
-        timeoutMs: 65_000,
-        body: JSON.stringify({
-          prompt: clean,
-          imageBase64: attached?.base64 || undefined,
-          imageMimeType: attached?.mimeType || undefined,
-          history: historySnapshot,
-          speakReply: autoSpeak,
-        }),
-      });
+    interface AskResponsePayload {
+      reply: string;
+      actionsExecuted?: ExecutedAction[];
+      recitation?: QuranRecitationPayload | null;
+      audioBase64?: string | null;
+    }
 
-      const assistantMsg: ChatItem = {
-        id: `a_${Date.now()}`,
+    const requestBodyJson = JSON.stringify({
+      prompt: clean,
+      imageBase64: attached?.base64 || undefined,
+      imageMimeType: attached?.mimeType || undefined,
+      history: historySnapshot,
+      speakReply: autoSpeak,
+    });
+
+    const finalizeAssistantMessage = (res: AskResponsePayload) => {
+      const finalReply = (res.reply || '').trim();
+      const completedMsg: ChatItem = {
+        id: assistantMsgId,
         role: 'assistant',
-        text: res.reply,
+        text: finalReply,
+        streaming: false,
         actions: res.actionsExecuted || [],
         recitation: res.recitation || null,
         audioBase64: res.audioBase64 || null,
         createdAt: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, assistantMsg]);
+
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantMsgId ? completedMsg : m))
+      );
 
       if (res.recitation && res.recitation.tracks.length > 0) {
-        playRecitationTrack(assistantMsg.id, res.recitation, 0);
-      } else if (autoSpeak) {
+        playRecitationTrack(assistantMsgId, res.recitation, 0);
+      } else if (autoSpeak && finalReply) {
         if (res.audioBase64) {
-          playBase64Wav(assistantMsg.id, res.audioBase64);
+          playBase64Wav(assistantMsgId, res.audioBase64);
         } else {
-          void handlePlayOrFetchTts(assistantMsg, true);
+          void handlePlayOrFetchTts(completedMsg, true);
         }
       }
       if ((res.actionsExecuted || []).some((a) => a.ok) && onActionsExecuted) {
         void Promise.resolve(onActionsExecuted()).catch(() => undefined);
       }
+    };
+
+    let streamedText = '';
+    try {
+      let finalPayload: AskResponsePayload | null = null;
+      let streamNonRetryableError: Error | null = null;
+
+      try {
+        const headers = new Headers({
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          'X-Requested-With': 'fetch',
+        });
+        const tok = getMemoryToken();
+        if (tok) headers.set('Authorization', `Bearer ${tok}`);
+        const imp = getImpersonationId();
+        if (imp) headers.set('X-Impersonate-Session', String(imp));
+
+        const streamAbort = new AbortController();
+        const streamTimeout = window.setTimeout(() => streamAbort.abort(), 65_000);
+
+        let streamRes: Response;
+        try {
+          streamRes = await fetch(`${AI_API_BASE}/api/ai/ask-stream`, {
+            method: 'POST',
+            cache: 'no-store',
+            credentials: 'include',
+            headers,
+            signal: streamAbort.signal,
+            body: requestBodyJson,
+          });
+        } finally {
+          window.clearTimeout(streamTimeout);
+        }
+
+        if (!streamRes.ok) {
+          const errJson = (await streamRes.json().catch(() => ({}))) as { error?: string };
+          const errMsg = errJson?.error || `تعذر الاتصال بالمساعد (${streamRes.status}).`;
+          if (streamRes.status >= 400 && streamRes.status < 500) {
+            streamNonRetryableError = new Error(errMsg);
+          }
+          throw new Error(errMsg);
+        }
+
+        const ctype = streamRes.headers.get('content-type') || '';
+        if (ctype.includes('application/json')) {
+          finalPayload = (await streamRes.json()) as AskResponsePayload;
+        } else if (streamRes.body) {
+          const reader = streamRes.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let lineBuffer = '';
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            lineBuffer += decoder.decode(value, { stream: true });
+            const lines = lineBuffer.split(/\r?\n/);
+            lineBuffer = lines.pop() ?? '';
+
+            for (const rawLine of lines) {
+              const trimmedLine = rawLine.trim();
+              if (!trimmedLine.startsWith('data:')) continue;
+              const jsonPart = trimmedLine.slice(5).trim();
+              if (!jsonPart) continue;
+              let evt: {
+                type?: string;
+                text?: string;
+                reply?: string;
+                actionsExecuted?: ExecutedAction[];
+                recitation?: QuranRecitationPayload | null;
+                audioBase64?: string | null;
+                error?: string;
+              };
+              try {
+                evt = JSON.parse(jsonPart);
+              } catch {
+                continue;
+              }
+              if (evt.type === 'chunk' && typeof evt.text === 'string' && evt.text.length > 0) {
+                streamedText += evt.text;
+                const liveText = streamedText;
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantMsgId ? { ...m, text: liveText } : m))
+                );
+              } else if (evt.type === 'done') {
+                finalPayload = {
+                  reply: evt.reply || streamedText,
+                  actionsExecuted: evt.actionsExecuted || [],
+                  recitation: evt.recitation || null,
+                  audioBase64: evt.audioBase64 || null,
+                };
+              } else if (evt.type === 'error') {
+                throw new Error(evt.error || 'تعذر الحصول على رد من المساعد الذكي.');
+              }
+            }
+          }
+        }
+      } catch (streamErr) {
+        if (streamNonRetryableError) {
+          throw streamNonRetryableError;
+        }
+        // If partial streamed text is already substantial, recover gracefully; otherwise fallback to standard /api/ai/ask
+        if (!finalPayload && streamedText.trim().length > 20) {
+          finalPayload = { reply: streamedText.trim(), actionsExecuted: [], recitation: null };
+        } else if (!finalPayload) {
+          finalPayload = await apiRequest<AskResponsePayload>('/api/ai/ask', {
+            method: 'POST',
+            timeoutMs: 65_000,
+            body: requestBodyJson,
+          });
+        }
+        if (!finalPayload) {
+          throw streamErr;
+        }
+      }
+
+      if (!finalPayload || (!finalPayload.reply?.trim() && !(finalPayload.actionsExecuted?.length))) {
+        throw new Error('لم يتم استلام رد من المساعد الذكي. يرجى إعادة المحاولة.');
+      }
+
+      finalizeAssistantMessage(finalPayload);
     } catch (err) {
-      setMessages((prev) => prev.map((m) => (m.id === userMsgId ? { ...m, failed: true } : m)));
+      setMessages((prev) =>
+        prev
+          .filter((m) => m.id !== assistantMsgId || m.text.trim().length > 0)
+          .map((m) =>
+            m.id === userMsgId
+              ? { ...m, failed: true, retryPrompt: { text: clean, image: attached || null } }
+              : m.id === assistantMsgId
+              ? { ...m, streaming: false }
+              : m
+          )
+      );
       setLocalError(err instanceof Error ? err.message : 'تعذر تنفيذ الطلب عبر المساعد الذكي.');
     } finally {
       setSending(false);
@@ -1361,9 +1531,35 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                   </button>
                 </div>
               )}
-              <div className="whitespace-pre-wrap">{m.text}</div>
+              {m.streaming && !m.text ? (
+                <div className="flex items-center gap-2 text-xs font-bold text-[#0086BA]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  جاري التفكير وتجهيز الإجابة...
+                </div>
+              ) : (
+                <div className="whitespace-pre-wrap">
+                  {m.text}
+                  {m.streaming && (
+                    <span className="inline-block mr-1 h-3.5 w-1.5 align-middle bg-[#00A8E8] animate-pulse rounded-xs" />
+                  )}
+                </div>
+              )}
               {m.failed && (
-                <div className="mt-1 text-[10px] font-bold text-rose-100">تعذر إرسال هذه الرسالة</div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] font-bold text-rose-100">
+                  <span>تعذر إرسال هذه الرسالة</span>
+                  {m.retryPrompt && !sending && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendTextPrompt(m.retryPrompt!.text, m.retryPrompt!.image ?? null, m.id)
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/20 px-2 py-0.5 text-[11px] font-extrabold text-white hover:bg-white/30 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      إعادة المحاولة
+                    </button>
+                  )}
+                </div>
               )}
 
               {m.actions && m.actions.length > 0 && (
@@ -1510,7 +1706,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                 );
               })()}
 
-              {m.role === 'assistant' && !m.recitation && (
+              {m.role === 'assistant' && !m.recitation && !m.streaming && m.text.trim().length > 0 && (
                 <div className="mt-2 flex items-center justify-end">
                   <button
                     type="button"
@@ -1533,7 +1729,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           </div>
         ))}
 
-        {sending && (
+        {sending && !messages.some((m) => m.streaming) && (
           <div className="flex items-center gap-2 text-xs font-bold text-[#0086BA] px-2">
             <Loader2 className="h-4 w-4 animate-spin" />
             جاري المعالجة والتنفيذ...

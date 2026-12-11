@@ -39,6 +39,7 @@ import { broadcastCommunityEvent, broadcastSupportEvent } from './realtime.ts';
 import {
   TourAudioError,
   askQuranAssistant,
+  askQuranAssistantStream,
   generatePlatformTourScript,
   invalidateAiSettingsCache,
   synthesizeArabicSpeech,
@@ -5583,6 +5584,112 @@ export function registerRoutes(app: Express): void {
   );
 
   app.post(
+    '/api/ai/ask-stream',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const { prompt, history, imageBase64, imageMimeType } = req.body || {};
+      const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+
+      if (cleanPrompt.length > 20_000) {
+        res.status(400).json({ error: 'الرسالة طويلة جداً، يرجى اختصار النص ثم إعادة المحاولة.' });
+        return;
+      }
+
+      let parsedImage: { base64: string; mimeType: string; dataUrl: string } | null = null;
+      try {
+        parsedImage = parseAiImageInput(imageBase64, imageMimeType);
+      } catch (imgErr) {
+        res.status(400).json({ error: imgErr instanceof Error ? imgErr.message : 'صورة غير صالحة.' });
+        return;
+      }
+
+      if (!cleanPrompt && !parsedImage) {
+        res.status(400).json({ error: 'يرجى كتابة سؤالك أو إرفاق صورة أولاً.' });
+        return;
+      }
+
+      const effectivePrompt = cleanPrompt || 'اقرأ هذه الصورة وساعدني فيما فيها.';
+
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const controller = new AbortController();
+      let clientClosed = false;
+
+      res.on('close', () => {
+        if (!res.writableFinished) {
+          clientClosed = true;
+          controller.abort();
+        }
+      });
+
+      const sendEvent = (payload: Record<string, unknown>) => {
+        if (clientClosed || res.writableEnded) return;
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      sendEvent({ type: 'status', phase: 'thinking' });
+
+      try {
+        const result = await askQuranAssistantStream({
+          prompt: effectivePrompt,
+          userRole: req.auth!.role,
+          userId: req.auth!.userId || req.auth!.teamSessionId,
+          userLabel: req.auth!.label,
+          history: Array.isArray(history) ? history : undefined,
+          image: parsedImage ? { base64: parsedImage.base64, mimeType: parsedImage.mimeType } : null,
+          signal: controller.signal,
+          onChunk: (delta) => {
+            if (delta) sendEvent({ type: 'chunk', text: delta });
+          },
+        });
+
+        if (req.auth!.role === 'student') {
+          void logStudentAiConversationTurn({
+            auth: req.auth,
+            studentMessage: effectivePrompt,
+            viaVoice: false,
+            imageDataUrl: parsedImage?.dataUrl || null,
+            assistantReply: result.reply,
+            modelName: result.model,
+          }).catch(() => undefined);
+        }
+
+        sendEvent({
+          type: 'done',
+          reply: result.reply,
+          model: result.model,
+          actionsExecuted: result.actionsExecuted || [],
+          recitation: result.recitation || null,
+        });
+      } catch (err) {
+        if (!clientClosed) {
+          const errMsg = err instanceof Error ? err.message : 'تعذر تشغيل المساعد الذكي حالياً.';
+          if (req.auth!.role === 'student') {
+            void logStudentAiConversationTurn({
+              auth: req.auth,
+              studentMessage: effectivePrompt,
+              viaVoice: false,
+              imageDataUrl: parsedImage?.dataUrl || null,
+              assistantReply: `تعذر إتمام الرد: ${errMsg}`,
+              modelName: 'error',
+            }).catch(() => undefined);
+          }
+          sendEvent({ type: 'error', error: errMsg });
+        }
+      } finally {
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+    })
+  );
+
+  app.post(
     '/api/ai/voice',
     authenticate,
     ah(async (req: AuthenticatedRequest, res) => {
@@ -6139,6 +6246,88 @@ export function registerRoutes(app: Express): void {
       );
 
       res.json({ ok: true, user: updatedUser });
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // ACCOUNT SELF-PASSWORD CHANGE (STUDENT, SHEIKH, TEACHER)
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/account/password',
+    authenticate,
+    requireRoles('student', 'teacher', 'sheikh'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      if (req.auth?.impersonation) {
+        res.status(403).json({ error: 'غير مسموح بتغيير كلمة المرور أثناء وضع المعاينة.' });
+        return;
+      }
+
+      const userId = req.auth!.userId!;
+      const role = req.auth!.role;
+      const { currentPassword, newPassword, confirmPassword } = req.body || {};
+
+      if (typeof currentPassword !== 'string' || currentPassword.length === 0) {
+        res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية.' });
+        return;
+      }
+      if (typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تكون بين 6 و128 حرفاً.' });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'كلمة المرور الجديدة وتأكيدها غير متطابقتين.' });
+        return;
+      }
+      if (newPassword === currentPassword) {
+        res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية.' });
+        return;
+      }
+
+      const existing = await db.get<{ id: number; full_name: string; password_hash: string }>(
+        'SELECT id, full_name, password_hash FROM users WHERE id = ?',
+        userId
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'الحساب غير موجود.' });
+        return;
+      }
+
+      if (!verifySecret(currentPassword, existing.password_hash)) {
+        res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const newHash = hashSecret(newPassword);
+
+      await db.run(
+        'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
+        newHash,
+        now,
+        userId
+      );
+
+      if (req.rawSessionToken) {
+        const currentTokenHash = hashToken(req.rawSessionToken);
+        await db.run(
+          'UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL',
+          now,
+          userId,
+          currentTokenHash
+        );
+      }
+
+      await logAudit({
+        actorType: role,
+        actorId: userId,
+        actorLabel: existing.full_name,
+        action: 'password_changed_self',
+        targetType: 'user',
+        targetId: userId,
+        details: 'تحديث كلمة المرور من إعدادات الحساب الشخصي',
+      });
+
+      res.json({ ok: true, message: 'تم تغيير كلمة المرور بنجاح.' });
     })
   );
 
