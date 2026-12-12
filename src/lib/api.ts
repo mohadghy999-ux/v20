@@ -106,9 +106,10 @@ const API_BASE = ((import.meta as unknown as { env?: Record<string, string | und
 
 export async function apiRequest<T = unknown>(
   path: string,
-  options: RequestInit & { timeoutMs?: number } = {}
+  options: RequestInit & { timeoutMs?: number; retryOnTimeout?: boolean } = {}
 ): Promise<T> {
-  const { timeoutMs, ...fetchOptions } = options;
+  const { timeoutMs, retryOnTimeout, ...fetchOptions } = options;
+  const maxAttempts = retryOnTimeout ? 2 : 1;
   const headers = new Headers(fetchOptions.headers || {});
   if (!headers.has('Content-Type') && fetchOptions.body) {
     headers.set('Content-Type', 'application/json');
@@ -125,74 +126,89 @@ export async function apiRequest<T = unknown>(
   }
 
   const targetUrl = path.startsWith('http') ? path : `${API_BASE}${path}`;
-  const controller = !fetchOptions.signal ? new AbortController() : null;
   const effectiveTimeout = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 35_000;
-  const timeoutId = controller ? window.setTimeout(() => controller.abort(), effectiveTimeout) : null;
-  let res: Response;
-  try {
-    res = await fetch(targetUrl, {
-      cache: 'no-store',
-      credentials: 'include',
-      ...fetchOptions,
-      signal: fetchOptions.signal ?? controller?.signal,
-      headers,
-    });
-  } catch (err) {
-    if (timeoutId !== null) window.clearTimeout(timeoutId);
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError('انتهت مهلة الاتصال بالخادم. يرجى المحاولة مرة أخرى.', 408);
-    }
-    throw new ApiError('تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت ثم أعد المحاولة.', 0);
-  } finally {
-    if (timeoutId !== null) window.clearTimeout(timeoutId);
-  }
 
-  const rawText = await res.text().catch(() => '');
-  let data: Record<string, unknown> = {};
-  if (rawText) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = !fetchOptions.signal ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), effectiveTimeout) : null;
+    let res: Response;
     try {
-      data = JSON.parse(rawText) as Record<string, unknown>;
-    } catch {
-      data = {};
+      res = await fetch(targetUrl, {
+        cache: 'no-store',
+        credentials: 'include',
+        ...fetchOptions,
+        signal: fetchOptions.signal ?? controller?.signal,
+        headers,
+      });
+    } catch (err) {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (attempt < maxAttempts) {
+          continue;
+        }
+        throw new ApiError('انتهت مهلة الاتصال بالخادم. يرجى المحاولة مرة أخرى.', 408);
+      }
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw new ApiError('تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت ثم أعد المحاولة.', 0);
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
     }
-  }
-  if (!res.ok) {
-    const fallbackMsg =
-      res.status === 504 || res.status === 408
-        ? `انتهت مهلة استجابة الخادم (${res.status}). يرجى المحاولة مرة أخرى.`
-        : res.status >= 500
-        ? `تعذر استجابة الخادم مؤقتاً (${res.status}). يرجى المحاولة مرة أخرى.`
-        : `حدث خطأ أثناء الاتصال بالخادم (${res.status}).`;
-    const msg = typeof data?.error === 'string' && data.error.trim() ? data.error : fallbackMsg;
-    const code = typeof data?.code === 'string' ? data.code : undefined;
 
-    if (res.status === 503 && code === 'MAINTENANCE_MODE' && onMaintenanceCallback) {
-      onMaintenanceCallback();
-    }
-
-    const isExcluded401Path =
-      path.includes('/api/auth/') ||
-      path.includes('/api/student-devices/') ||
-      path.includes('/api/device-accounts/') ||
-      path.endsWith('/login');
-    const tokenMatchesCurrent = sentToken === activeToken;
-
-    if (
-      res.status === 401 &&
-      Boolean(sentToken) &&
-      code !== 'INVALID_DEVICE_PROFILE' &&
-      !isExcluded401Path &&
-      tokenMatchesCurrent
-    ) {
-      setMemoryToken(null);
-      setImpersonationId(null);
-      if (onUnauthorizedCallback) {
-        onUnauthorizedCallback(msg);
+    const rawText = await res.text().catch(() => '');
+    let data: Record<string, unknown> = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        data = {};
       }
     }
-    throw new ApiError(msg, res.status, code);
+    if (!res.ok) {
+      const isTransientGateway = res.status === 408 || res.status === 502 || res.status === 504;
+      if (isTransientGateway && attempt < maxAttempts) {
+        continue;
+      }
+      const fallbackMsg =
+        res.status === 504 || res.status === 408
+          ? `انتهت مهلة استجابة الخادم (${res.status}). يرجى المحاولة مرة أخرى.`
+          : res.status >= 500
+          ? `تعذر استجابة الخادم مؤقتاً (${res.status}). يرجى المحاولة مرة أخرى.`
+          : `حدث خطأ أثناء الاتصال بالخادم (${res.status}).`;
+      const msg = typeof data?.error === 'string' && data.error.trim() ? data.error : fallbackMsg;
+      const code = typeof data?.code === 'string' ? data.code : undefined;
+
+      if (res.status === 503 && code === 'MAINTENANCE_MODE' && onMaintenanceCallback) {
+        onMaintenanceCallback();
+      }
+
+      const isExcluded401Path =
+        path.includes('/api/auth/') ||
+        path.includes('/api/student-devices/') ||
+        path.includes('/api/device-accounts/') ||
+        path.endsWith('/login');
+      const tokenMatchesCurrent = sentToken === activeToken;
+
+      if (
+        res.status === 401 &&
+        Boolean(sentToken) &&
+        code !== 'INVALID_DEVICE_PROFILE' &&
+        !isExcluded401Path &&
+        tokenMatchesCurrent
+      ) {
+        setMemoryToken(null);
+        setImpersonationId(null);
+        if (onUnauthorizedCallback) {
+          onUnauthorizedCallback(msg);
+        }
+      }
+      throw new ApiError(msg, res.status, code);
+    }
+    return data as T;
   }
-  return data as T;
+
+  throw new ApiError('انتهت مهلة الاتصال بالخادم. يرجى المحاولة مرة أخرى.', 408);
 }
 
 export function formatCairo12HourTime(hour24: number, minute = 0): string {

@@ -44,6 +44,8 @@ export const MaintenanceLockScreen: React.FC<MaintenanceLockScreenProps> = ({
         label: string;
       }>('/api/auth/team/login', {
         method: 'POST',
+        timeoutMs: 22_000,
+        retryOnTimeout: true,
         body: JSON.stringify({ accessCode: teamCode }),
       });
 

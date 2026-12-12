@@ -197,7 +197,8 @@ function normalizePgPoolConfig(connStr: string): pg.PoolConfig {
     ssl: isLocal || sslDisabled ? false : { rejectUnauthorized: false },
     max: isServerlessRuntime() ? 5 : 8,
     idleTimeoutMillis: isServerlessRuntime() ? 10_000 : 15_000,
-    connectionTimeoutMillis: 12_000,
+    connectionTimeoutMillis: 10_000,
+    query_timeout: 20_000,
     keepAlive: true,
     allowExitOnIdle: isServerlessRuntime(),
   };
@@ -1388,15 +1389,107 @@ const POSTGRES_SCHEMA_SQL = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_student_ai_chat_student ON student_ai_chat_logs(student_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS schema_migrations (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `;
+
+const CURRENT_PG_SCHEMA_VERSION = '2026-12-12-v20-2';
+
+async function readPgSchemaFastState(queryable: pg.Pool | pg.PoolClient): Promise<{
+  version: string | null;
+  sessionSecret: string | null;
+} | null> {
+  try {
+    const res = await queryable.query<{ version: string; session_secret: string | null }>(
+      `SELECT sm.version, ik.session_secret
+       FROM schema_migrations sm
+       LEFT JOIN internal_auth_keys ik ON ik.id = 1
+       WHERE sm.id = 1`
+    );
+    if (!res.rows[0]) return null;
+    return {
+      version: res.rows[0].version ?? null,
+      sessionSecret: res.rows[0].session_secret ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export async function initDatabase(): Promise<void> {
   const now = new Date().toISOString();
 
   if (isPostgresMode()) {
-    const client = await getPgPool().connect();
+    const pool = getPgPool();
+    const fastState = await readPgSchemaFastState(pool);
+    if (fastState?.version === CURRENT_PG_SCHEMA_VERSION) {
+      if (fastState.sessionSecret) {
+        syncDatabaseSessionSecret(fastState.sessionSecret);
+      }
+      if (process.env.TEAM_ACCESS_CODE?.trim()) {
+        await db.run(
+          `UPDATE team_access_settings SET access_code_hash = ?, updated_at = ? WHERE id = 1`,
+          hashSecret(process.env.TEAM_ACCESS_CODE.trim()),
+          now
+        );
+      }
+      return;
+    }
+
+    const client = await pool.connect();
+    let holdingAdvisoryLock = false;
     try {
-      await client.query('SELECT pg_advisory_lock(928374651)').catch(() => undefined);
+      const lockDeadline = Date.now() + 8_000;
+      while (Date.now() < lockDeadline) {
+        const lockRes = await client
+          .query<{ acquired: boolean }>('SELECT pg_try_advisory_lock(928374651) AS acquired')
+          .catch(() => null);
+        if (!lockRes) {
+          // Pooler/DB doesn't support session advisory locks cleanly; proceed with lock_timeout guard
+          break;
+        }
+        if (lockRes.rows[0]?.acquired) {
+          holdingAdvisoryLock = true;
+          break;
+        }
+        const recheck = await readPgSchemaFastState(client);
+        if (recheck?.version === CURRENT_PG_SCHEMA_VERSION) {
+          if (recheck.sessionSecret) {
+            syncDatabaseSessionSecret(recheck.sessionSecret);
+          }
+          if (process.env.TEAM_ACCESS_CODE?.trim()) {
+            await makePgClient(client).run(
+              `UPDATE team_access_settings SET access_code_hash = ?, updated_at = ? WHERE id = 1`,
+              hashSecret(process.env.TEAM_ACCESS_CODE.trim()),
+              now
+            );
+          }
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+
+      const postLockCheck = await readPgSchemaFastState(client);
+      if (postLockCheck?.version === CURRENT_PG_SCHEMA_VERSION) {
+        if (postLockCheck.sessionSecret) {
+          syncDatabaseSessionSecret(postLockCheck.sessionSecret);
+        }
+        if (process.env.TEAM_ACCESS_CODE?.trim()) {
+          await makePgClient(client).run(
+            `UPDATE team_access_settings SET access_code_hash = ?, updated_at = ? WHERE id = 1`,
+            hashSecret(process.env.TEAM_ACCESS_CODE.trim()),
+            now
+          );
+        }
+        return;
+      }
+
+      await client.query(`SET lock_timeout = '6000'`).catch(() => undefined);
+      await client.query(`SET statement_timeout = '25000'`).catch(() => undefined);
       const pgClient = makePgClient(client);
 
       await client.query(`
@@ -1610,8 +1703,20 @@ export async function initDatabase(): Promise<void> {
           await pgClient.run('UPDATE reward_winners SET challenge_id = ? WHERE challenge_id IS NULL', cid);
         }
       }
+
+      await pgClient.run(
+        `INSERT INTO schema_migrations (id, version, updated_at)
+         VALUES (1, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
+        CURRENT_PG_SCHEMA_VERSION,
+        now
+      );
     } finally {
-      await client.query('SELECT pg_advisory_unlock(928374651)').catch(() => undefined);
+      if (holdingAdvisoryLock) {
+        await client.query('SELECT pg_advisory_unlock(928374651)').catch(() => undefined);
+      }
+      await client.query(`RESET lock_timeout`).catch(() => undefined);
+      await client.query(`RESET statement_timeout`).catch(() => undefined);
       client.release();
     }
     return;

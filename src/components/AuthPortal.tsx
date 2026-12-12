@@ -146,6 +146,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           user: NonNullable<AuthSession['user']>;
         }>('/api/auth/student/login', {
           method: 'POST',
+          timeoutMs: 22_000,
+          retryOnTimeout: true,
           body: JSON.stringify({
             username: stdLoginUsername,
             password: stdLoginPassword,
@@ -158,6 +160,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           if (!alreadyLinked) {
             await apiRequest('/api/student-devices/add-account', {
               method: 'POST',
+              timeoutMs: 6_000,
               body: JSON.stringify({
                 deviceProfileId: activeCreds.deviceProfileId,
                 deviceSecret: activeCreds.deviceSecret,
@@ -223,6 +226,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           user: NonNullable<AuthSession['user']>;
         }>('/api/auth/teacher/login', {
           method: 'POST',
+          timeoutMs: 22_000,
+          retryOnTimeout: true,
           body: JSON.stringify({
             username: tchLoginUsername,
             password: tchLoginPassword,
@@ -289,6 +294,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           user: NonNullable<AuthSession['user']>;
         }>('/api/auth/sheikh/login', {
           method: 'POST',
+          timeoutMs: 22_000,
+          retryOnTimeout: true,
           body: JSON.stringify({
             identifier: shIdentifier,
             password: shPassword,
@@ -326,6 +333,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       const activeCreds = deviceCreds || loadStoredDeviceCredentials();
       const data = await apiRequest<{ token: string; label: string }>('/api/auth/team/login', {
         method: 'POST',
+        timeoutMs: 22_000,
+        retryOnTimeout: true,
         body: JSON.stringify({
           accessCode: teamAccessCode,
           ...(activeCreds ? { deviceProfileId: activeCreds.deviceProfileId, deviceSecret: activeCreds.deviceSecret } : {}),

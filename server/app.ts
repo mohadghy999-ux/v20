@@ -249,43 +249,59 @@ export function createApiApp(): Express {
   );
   if (isServerless) {
     app.use((req, _res, next) => {
-      if (req.path === '/api/cron/run' || req.path === '/api/admin/telegram/cron-tick' || req.path === '/api/telegram/webhook') {
+      if (
+        req.path === '/api/cron/run' ||
+        req.path === '/api/admin/telegram/cron-tick' ||
+        req.path === '/api/telegram/webhook' ||
+        req.path.startsWith('/api/auth/') ||
+        req.path.startsWith('/api/student-devices/') ||
+        req.path.startsWith('/api/device-accounts/') ||
+        req.path.startsWith('/api/public/')
+      ) {
         next();
         return;
       }
       const now = Date.now();
       if (now - lastAutoCheckAt >= 60_000) {
-        lastAutoCheckAt = now;
-        const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
-          .split(',')[0]
-          .trim()
-          .toLowerCase();
-        const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-          .split(',')[0]
-          .trim();
-        const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : '';
-        const originUrl =
-          safeHost && forwardedProto === 'https'
-            ? `https://${safeHost}`
-            : (process.env.APP_URL || '').trim().replace(/\/+$/, '') || null;
-
-        const jobPromise = Promise.allSettled([
-          ensureExpiredChallengesDrawn().catch((err) => {
-            console.error('Serverless reward challenge auto-draw error:', err);
-          }),
-          runAutoAbsenceJob({ forceRun: false }).catch((err) => {
-            console.error('Serverless auto-absence check error:', err);
-          }),
-          runScheduledTelegramCron({ originUrl }).catch((err) => {
-            console.error('Serverless Telegram cron check error:', err);
-          }),
-        ]);
+        let waitUntilFn: ((p: Promise<unknown>) => void) | undefined;
         try {
           const ctxSymbol = Symbol.for('@vercel/request-context');
           const vercelCtx = (globalThis as Record<symbol, { get?: () => { waitUntil?: (p: Promise<unknown>) => void } }>)[ctxSymbol]?.get?.();
-          vercelCtx?.waitUntil?.(jobPromise);
+          waitUntilFn = vercelCtx?.waitUntil?.bind(vercelCtx);
         } catch {
-          // Fallback silently if request context waitUntil is unavailable
+          waitUntilFn = undefined;
+        }
+        if (waitUntilFn) {
+          lastAutoCheckAt = now;
+          const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+            .split(',')[0]
+            .trim()
+            .toLowerCase();
+          const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+            .split(',')[0]
+            .trim();
+          const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : '';
+          const originUrl =
+            safeHost && forwardedProto === 'https'
+              ? `https://${safeHost}`
+              : (process.env.APP_URL || '').trim().replace(/\/+$/, '') || null;
+
+          const jobPromise = Promise.allSettled([
+            ensureExpiredChallengesDrawn().catch((err) => {
+              console.error('Serverless reward challenge auto-draw error:', err);
+            }),
+            runAutoAbsenceJob({ forceRun: false }).catch((err) => {
+              console.error('Serverless auto-absence check error:', err);
+            }),
+            runScheduledTelegramCron({ originUrl }).catch((err) => {
+              console.error('Serverless Telegram cron check error:', err);
+            }),
+          ]);
+          try {
+            waitUntilFn(jobPromise);
+          } catch {
+            // Fallback silently if waitUntil invocation fails
+          }
         }
       }
       next();
