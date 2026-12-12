@@ -54,6 +54,7 @@ import { apiRequest, formatArabicDateTime } from '../lib/api';
 import {
   evaluateWirdSession,
   formatPointsSigned,
+  formatRemainingHoursMinutesAr,
   partitionStudentWirds,
   roundToOneDecimal,
   type WirdGradeChoice,
@@ -577,8 +578,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [sessionFlawless, setSessionFlawless] = useState<Record<number, boolean>>({});
   const [flawlessLoadingId, setFlawlessLoadingId] = useState<number | null>(null);
   const [savingWirdSession, setSavingWirdSession] = useState(false);
+  const [wirdNowMs, setWirdNowMs] = useState<number>(() => Date.now());
   const [quickAttLoadingId, setQuickAttLoadingId] = useState<number | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
+
+  useEffect(() => {
+    if (!selectedWirdStudent) return;
+    setWirdNowMs(Date.now());
+    const id = window.setInterval(() => setWirdNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [selectedWirdStudent]);
 
   // Passwordless Self Profile State (Sheikh & Teacher)
   const [profileForm, setProfileForm] = useState({
@@ -978,26 +987,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.preventDefault();
     try {
       const res = await apiRequest<{
+        absencePointsDeducted?: number;
         deductionApplied: boolean;
         alreadyDeducted: boolean;
         reversalApplied: boolean;
         lateDeductionApplied?: boolean;
         alreadyLateDeducted?: boolean;
         lateReversalApplied?: boolean;
+        parentTelegramAlert?: { sent: boolean; skippedReason?: string; error?: string };
       }>('/api/admin/attendance', {
         method: 'POST',
         body: JSON.stringify(attForm),
       });
+      const absPts = res.absencePointsDeducted ?? 20;
+      const parentTgNote = res.parentTelegramAlert?.sent
+        ? ' وتم إرسال رسالة الغياب لولي الأمر على تليجرام.'
+        : res.parentTelegramAlert?.skippedReason
+        ? ` (ملاحظة تليجرام: ${res.parentTelegramAlert.skippedReason})`
+        : res.parentTelegramAlert?.error
+        ? ` (تعذر إرسال إشعار تليجرام: ${res.parentTelegramAlert.error})`
+        : '';
       if (res.deductionApplied) {
-        showSuccess('تم تسجيل الغياب المؤكد وخصم 20 نقطة في دفتر النقاط.');
+        showSuccess(`تم تسجيل الغياب المؤكد وخصم ${absPts} نقطة في دفتر النقاط.${parentTgNote}`);
       } else if (res.alreadyDeducted) {
-        showSuccess('الطالب مسجل غائب بالفعل لهذا التاريخ — لم يتم تكرار خصم الـ 20 نقطة.');
+        showSuccess('الطالب مسجل غائب بالفعل لهذا التاريخ — لم يتم تكرار خصم النقاط.');
       } else if (res.lateDeductionApplied) {
         showSuccess('تم تسجيل تأخير الطالب وخصم 10 نقاط في دفتر النقاط.');
       } else if (res.alreadyLateDeducted) {
         showSuccess('الطالب مسجل متأخر بالفعل لهذا التاريخ — لم يتم تكرار خصم الـ 10 نقاط.');
       } else if (res.reversalApplied || res.lateReversalApplied) {
-        const refunded = (res.reversalApplied ? 20 : 0) + (res.lateReversalApplied ? 10 : 0);
+        const refunded = (res.reversalApplied ? absPts : 0) + (res.lateReversalApplied ? 10 : 0);
         showSuccess(`تم تصحيح حالة الحضور وإنشاء معاملة عكسية (+${refunded} نقطة) دون حذف السجل الأصلي.`);
       } else {
         showSuccess('تم تحديث سجل الحضور بنجاح.');
@@ -1018,12 +1037,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const targetDate = data?.stats.todayCairo || new Date().toISOString().slice(0, 10);
       const res = await apiRequest<{
         isLate?: boolean;
+        absencePointsDeducted?: number;
         deductionApplied: boolean;
         alreadyDeducted: boolean;
         reversalApplied: boolean;
         lateDeductionApplied?: boolean;
         alreadyLateDeducted?: boolean;
         lateReversalApplied?: boolean;
+        parentTelegramAlert?: { sent: boolean; skippedReason?: string; error?: string };
       }>('/api/admin/attendance', {
         method: 'POST',
         body: JSON.stringify({
@@ -1039,8 +1060,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               : '',
         }),
       });
+      const absPts = res.absencePointsDeducted ?? 20;
+      const parentTgNote = res.parentTelegramAlert?.sent
+        ? ' وتم إرسال رسالة الغياب لولي الأمر على تليجرام.'
+        : res.parentTelegramAlert?.skippedReason
+        ? ` (ملاحظة تليجرام: ${res.parentTelegramAlert.skippedReason})`
+        : res.parentTelegramAlert?.error
+        ? ` (تعذر إرسال إشعار تليجرام: ${res.parentTelegramAlert.error})`
+        : '';
       if (res.deductionApplied) {
-        showSuccess('تم تسجيل غياب الطالب وخصم 20 نقطة.');
+        showSuccess(`تم تسجيل غياب الطالب وخصم ${absPts} نقطة.${parentTgNote}`);
       } else if (res.alreadyDeducted) {
         showSuccess('الطالب مسجل غائب بالفعل اليوم — لم يتكرر الخصم.');
       } else if (res.lateDeductionApplied) {
@@ -1048,7 +1077,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       } else if (res.alreadyLateDeducted) {
         showSuccess('الطالب مسجل متأخر بالفعل اليوم — لم يتكرر خصم الـ 10 نقاط.');
       } else if (res.reversalApplied || res.lateReversalApplied) {
-        const refunded = (res.reversalApplied ? 20 : 0) + (res.lateReversalApplied ? 10 : 0);
+        const refunded = (res.reversalApplied ? absPts : 0) + (res.lateReversalApplied ? 10 : 0);
         showSuccess(`تم تعديل الحالة واسترداد +${refunded} نقطة للطالب.`);
       } else if (status === 'present' && res.isLate) {
         showSuccess('الطالب مسجل حاضر (متأخر -10 نقاط) بالفعل اليوم.');
@@ -1337,7 +1366,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }),
       });
       setWirdNotice(
-        `تم تحديد حفظ اليوم التالي للـ${gradedWird.wird_type === 'madi' ? 'ماضي' : 'لوح'} وإرساله للطالب.`
+        `تم تحديد حفظ اليوم التالي للـ${gradedWird.wird_type === 'madi' ? 'ماضي' : 'لوح'} وإرساله للطالب، وسيظهر في قائمة تعليم الدرجات بعد 15 ساعة.`
       );
       await loadStudentWirds(selectedWirdStudent.id);
     } catch (err) {
@@ -5750,10 +5779,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* Pending Wirds awaiting Sheikh/Teacher listening & grading with Live Relative 30-Point Calculation */}
             {(() => {
               const todayCairo = data?.stats.todayCairo || new Date().toISOString().slice(0, 10);
-              const { currentSessionPending, nextSessionPending, sessionTotalWirds } = partitionStudentWirds(
-                studentWirds,
-                todayCairo
-              );
+              const { currentSessionPending, nextSessionPending, sessionTotalWirds, unlockAtByWirdId } =
+                partitionStudentWirds(studentWirds, todayCairo, wirdNowMs);
               const totalSessionCount = Math.max(1, sessionTotalWirds);
               const unitPointsDisplay = roundToOneDecimal(30 / totalSessionCount);
               const selectedInputs = currentSessionPending
@@ -6021,40 +6048,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     )}
                   </div>
 
-                  {/* Next-session follow-up or carryover wirds created today */}
+                  {/* Next-session follow-up or carryover wirds locked until 15 hours elapse */}
                   {nextSessionPending.length > 0 && (
                     <div className="space-y-2 border-t border-slate-100 pt-3">
                       <h4 className="text-xs font-extrabold text-[#0077A8]">
-                        أوراد الجلسة القادمة (مُرحّلة أو مضافة لليوم التالي — {nextSessionPending.length})
+                        أوراد اليوم التالي — تظهر لتعليم الدرجة بعد 15 ساعة ({nextSessionPending.length})
                       </h4>
                       <div className="space-y-1.5">
-                        {nextSessionPending.map((w) => (
-                          <div
-                            key={w.id}
-                            className="rounded-xl border border-sky-100 bg-sky-50/40 px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded-full bg-white px-2 py-0.5 font-bold text-slate-700">
-                                {w.wird_type === 'madi' ? 'ماضي' : 'لوح'}
-                              </span>
-                              <span className="font-bold text-slate-900">{w.content_title}</span>
-                              {Boolean(w.is_repeat_carryover) && (
-                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                                  إعادة تلقائية
-                                </span>
-                              )}
-                              <span className="font-mono-num text-slate-500">{w.target_date}</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteWird(w.id)}
-                              className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                              title="حذف"
+                        {nextSessionPending.map((w) => {
+                          const unlockAt = unlockAtByWirdId[w.id];
+                          const remainingMs = unlockAt ? Math.max(0, unlockAt - wirdNowMs) : 0;
+                          return (
+                            <div
+                              key={w.id}
+                              className="rounded-xl border border-sky-100 bg-sky-50/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ))}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded-full bg-white px-2 py-0.5 font-bold text-slate-700">
+                                  {w.wird_type === 'madi' ? 'ماضي' : 'لوح'}
+                                </span>
+                                <span className="font-bold text-slate-900">{w.content_title}</span>
+                                {Boolean(w.is_repeat_carryover) && (
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                    إعادة تلقائية
+                                  </span>
+                                )}
+                                <span className="font-mono-num text-slate-500">{w.target_date}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {unlockAt && (
+                                  <span
+                                    className="inline-flex items-center gap-1 rounded-lg bg-sky-100/80 px-2.5 py-1 text-[11px] font-bold text-[#0077A8]"
+                                    title={`يتاح لتعليم الدرجة في: ${formatArabicDateTime(new Date(unlockAt).toISOString())}`}
+                                  >
+                                    <Hourglass className="h-3.5 w-3.5" />
+                                    <span>يظهر للدرجة بعد {formatRemainingHoursMinutesAr(remainingMs)}</span>
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteWird(w.id)}
+                                  className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                  title="حذف"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

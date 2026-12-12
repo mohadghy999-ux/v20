@@ -156,6 +156,8 @@ export async function markStudentAttendance(params: {
 }): Promise<{
   status: string;
   isLate: boolean;
+  wasAlreadyAbsent: boolean;
+  absencePointsDeducted: number;
   deductionApplied: boolean;
   alreadyDeducted: boolean;
   reversalApplied: boolean;
@@ -441,6 +443,8 @@ export async function markStudentAttendance(params: {
     return {
       status: dbStatus,
       isLate: isLateFlag === 1,
+      wasAlreadyAbsent: existingAtt?.status === 'absent',
+      absencePointsDeducted: Math.abs(deductionAmount),
       deductionApplied,
       alreadyDeducted,
       reversalApplied,

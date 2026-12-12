@@ -123,38 +123,113 @@ export function evaluateWirdSession(
   };
 }
 
+export const WIRD_GRADING_DELAY_HOURS = 15;
+export const WIRD_GRADING_DELAY_MS = WIRD_GRADING_DELAY_HOURS * 60 * 60 * 1000;
+
+export function parseWirdTimestampMs(raw: string | null | undefined): number | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function getAcademyDateFromMs(ms: number): string {
+  const shifted = new Date(ms - 3 * 3600 * 1000);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(shifted);
+  const y = parts.find((p) => p.type === 'year')?.value || '1970';
+  const m = parts.find((p) => p.type === 'month')?.value || '01';
+  const d = parts.find((p) => p.type === 'day')?.value || '01';
+  return `${y}-${m}-${d}`;
+}
+
+export function formatRemainingHoursMinutesAr(remainingMs: number): string {
+  const clamped = Math.max(0, remainingMs);
+  const totalMinutes = Math.ceil(clamped / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0 && minutes > 0) return `${hours} ساعة و ${minutes} دقيقة`;
+  if (hours > 0) return `${hours} ساعة`;
+  return `${Math.max(1, minutes)} دقيقة`;
+}
+
 export interface SessionWirdLike {
   id: number;
   status: string;
   target_date: string;
   parent_wird_id?: number | null;
   graded_at?: string | null;
+  created_at?: string | null;
   session_wird_count?: number | null;
 }
 
 export function partitionStudentWirds<T extends SessionWirdLike>(
   wirds: T[],
-  todayCairo: string
+  todayCairo: string,
+  referenceNowMs?: number
 ): {
   currentSessionPending: T[];
   nextSessionPending: T[];
   sessionTotalWirds: number;
+  unlockAtByWirdId: Record<number, number>;
 } {
-  const gradedTodayIds = new Set<number>();
+  const nowMs = referenceNowMs ?? Date.now();
+  const wirdById = new Map(wirds.map((w) => [w.id, w]));
+
+  const recentGradedEvents: Array<{ id: number; gradedMs: number; academyDate: string }> = [];
   for (const w of wirds) {
-    if (w.status === 'graded' && w.graded_at && w.graded_at.slice(0, 10) === todayCairo) {
-      gradedTodayIds.add(w.id);
+    if (w.status === 'graded') {
+      const gradedMs = parseWirdTimestampMs(w.graded_at);
+      if (gradedMs !== null) {
+        recentGradedEvents.push({
+          id: w.id,
+          gradedMs,
+          academyDate: getAcademyDateFromMs(gradedMs),
+        });
+      }
     }
   }
 
   const allPending = wirds.filter((w) => w.status === 'pending');
   const currentSessionPending: T[] = [];
   const nextSessionPending: T[] = [];
+  const unlockAtByWirdId: Record<number, number> = {};
 
   for (const w of allPending) {
-    const isCreatedFromTodaysGraded = Boolean(w.parent_wird_id && gradedTodayIds.has(w.parent_wird_id));
-    if (isCreatedFromTodaysGraded) {
+    const createdMs = parseWirdTimestampMs(w.created_at);
+    let unlockAtMs: number | null = null;
+
+    if (w.parent_wird_id) {
+      const parent = wirdById.get(w.parent_wird_id);
+      const anchorMs = createdMs ?? parseWirdTimestampMs(parent?.graded_at);
+      if (anchorMs !== null) {
+        unlockAtMs = anchorMs + WIRD_GRADING_DELAY_MS;
+      } else if (parent?.status === 'graded' && parent.graded_at?.slice(0, 10) === todayCairo) {
+        unlockAtMs = nowMs + WIRD_GRADING_DELAY_MS;
+      }
+    } else if (createdMs !== null) {
+      const matchedAfterRecitation = recentGradedEvents.some(
+        (g) =>
+          g.gradedMs <= createdMs &&
+          createdMs - g.gradedMs <= 12 * 3600 * 1000 &&
+          w.target_date > g.academyDate
+      );
+      if (matchedAfterRecitation) {
+        unlockAtMs = createdMs + WIRD_GRADING_DELAY_MS;
+      }
+    }
+
+    if (unlockAtMs !== null && nowMs < unlockAtMs) {
       nextSessionPending.push(w);
+      unlockAtByWirdId[w.id] = unlockAtMs;
     } else {
       currentSessionPending.push(w);
     }
@@ -173,5 +248,6 @@ export function partitionStudentWirds<T extends SessionWirdLike>(
     currentSessionPending,
     nextSessionPending,
     sessionTotalWirds,
+    unlockAtByWirdId,
   };
 }

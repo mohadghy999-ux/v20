@@ -3,7 +3,13 @@ import { GoogleGenAI, ThinkingLevel, Type, type Content, type FunctionDeclaratio
 import { db, isServerlessRuntime, logAudit, logTechnical } from './db.ts';
 import { createNotification, getStudentPointsSummary, markStudentAttendance } from './pointsAndAttendance.ts';
 import { getAcademyDateString, hashSecret, normalizePhone } from './security.ts';
-import { evaluateWirdSession, formatPointsSigned, partitionStudentWirds } from './wirdScoring.ts';
+import { sendTelegramParentAbsenceAlert } from './telegram.ts';
+import {
+  evaluateWirdSession,
+  formatPointsSigned,
+  formatRemainingHoursMinutesAr,
+  partitionStudentWirds,
+} from './wirdScoring.ts';
 import {
   QURAN_RECITERS,
   buildQuranRecitation,
@@ -812,9 +818,27 @@ async function executeSheikhTool(
           recordedById: actor.userId ?? null,
           recordedByLabel: `${actor.label} (بالمساعد الذكي)`,
         });
+        let parentTelegramAlert: { sent: boolean; skippedReason?: string; error?: string } | undefined;
+        if (status === 'absent' && !result.wasAlreadyAbsent) {
+          try {
+            parentTelegramAlert = await sendTelegramParentAbsenceAlert({
+              studentId: student.id,
+              attendanceDate: dateStr,
+              reason: typeof args.reason === 'string' ? args.reason.trim() : undefined,
+              deductionApplied: result.deductionApplied,
+              deductionPoints: result.absencePointsDeducted,
+              recordedByLabel: actor.label,
+            });
+          } catch (tgErr) {
+            parentTelegramAlert = {
+              sent: false,
+              error: tgErr instanceof Error ? tgErr.message : 'تعذر إرسال إشعار تليجرام لولي الأمر.',
+            };
+          }
+        }
         const statusAr = status === 'present' ? 'حاضر' : status === 'absent' ? 'غائب' : 'بعذر';
         return {
-          result: { ok: true, studentName: student.full_name, date: dateStr, ...result },
+          result: { ok: true, studentName: student.full_name, date: dateStr, ...result, parentTelegramAlert },
           actionLog: { tool: toolName, label: 'تسجيل الحضور والغياب', ok: true, summary: `${student.full_name}: ${statusAr} (${dateStr})` },
         };
       }
@@ -879,7 +903,7 @@ async function executeSheikhTool(
         if (!student) throw new Error('لم يتم العثور على الطالب المطلوب.');
         const rawGrade = String(args.grade || '').trim();
 
-        let wird: {
+        const allStudentWirds = await db.all<{
           id: number;
           student_id: number;
           wird_type: 'madi' | 'lawh';
@@ -887,37 +911,51 @@ async function executeSheikhTool(
           notes: string | null;
           target_date: string;
           status: string;
-        } | undefined;
-
-        if (args.wirdId) {
-          wird = await db.get('SELECT * FROM student_wirds WHERE id = ? AND student_id = ?', Number(args.wirdId), student.id);
-        } else if (args.wirdType === 'madi' || args.wirdType === 'lawh') {
-          wird = await db.get(
-            "SELECT * FROM student_wirds WHERE student_id = ? AND wird_type = ? AND status = 'pending' ORDER BY target_date ASC, id ASC LIMIT 1",
-            student.id,
-            args.wirdType
-          );
-        } else {
-          wird = await db.get(
-            "SELECT * FROM student_wirds WHERE student_id = ? AND status = 'pending' ORDER BY target_date ASC, id ASC LIMIT 1",
-            student.id
-          );
-        }
-        if (!wird || wird.status === 'graded') {
-          throw new Error('لا يوجد ورد معلق بانتظار التقييم لهذا الطالب.');
-        }
-
-        const allStudentWirds = await db.all<{
-          id: number;
-          status: string;
-          target_date: string;
           parent_wird_id: number | null;
           graded_at: string | null;
+          created_at: string | null;
           session_wird_count: number | null;
         }>(
-          'SELECT id, status, target_date, parent_wird_id, graded_at, session_wird_count FROM student_wirds WHERE student_id = ?',
+          'SELECT id, student_id, wird_type, content_title, notes, target_date, status, parent_wird_id, graded_at, created_at, session_wird_count FROM student_wirds WHERE student_id = ? ORDER BY target_date ASC, id ASC',
           student.id
         );
+
+        const lockCheck = partitionStudentWirds(allStudentWirds, todayAcademy);
+
+        let wird: (typeof allStudentWirds)[number] | undefined;
+        if (args.wirdId) {
+          wird = allStudentWirds.find((w) => w.id === Number(args.wirdId));
+        } else if (args.wirdType === 'madi' || args.wirdType === 'lawh') {
+          wird = lockCheck.currentSessionPending.find((w) => w.wird_type === args.wirdType);
+          if (!wird) {
+            const lockedMatch = lockCheck.nextSessionPending.find((w) => w.wird_type === args.wirdType);
+            if (lockedMatch) {
+              const unlockAt = lockCheck.unlockAtByWirdId[lockedMatch.id];
+              throw new Error(
+                `هذا الورد محدد لليوم التالي وسيظهر لتعليم الدرجة بعد ${formatRemainingHoursMinutesAr(Math.max(0, (unlockAt || Date.now()) - Date.now()))}.`
+              );
+            }
+          }
+        } else {
+          wird = lockCheck.currentSessionPending[0];
+          if (!wird && lockCheck.nextSessionPending.length > 0) {
+            const firstLocked = lockCheck.nextSessionPending[0];
+            const unlockAt = lockCheck.unlockAtByWirdId[firstLocked.id];
+            throw new Error(
+              `أوراد الطالب الحالية محددة لليوم التالي وستظهر لتعليم الدرجة بعد ${formatRemainingHoursMinutesAr(Math.max(0, (unlockAt || Date.now()) - Date.now()))}.`
+            );
+          }
+        }
+        if (!wird || wird.status === 'graded') {
+          throw new Error('لا يوجد ورد معلق متاح للتقييم حالياً لهذا الطالب.');
+        }
+
+        const lockedUnlockAt = lockCheck.unlockAtByWirdId[wird.id];
+        if (lockedUnlockAt && lockedUnlockAt > Date.now()) {
+          throw new Error(
+            `الورد «${wird.content_title}» محدد لليوم التالي وسيظهر لتعليم الدرجة بعد ${formatRemainingHoursMinutesAr(lockedUnlockAt - Date.now())}.`
+          );
+        }
 
         const partitioned = partitionStudentWirds(allStudentWirds, todayAcademy, new Set([wird.id]));
         const evaluated = evaluateWirdSession([{ wirdId: wird.id, grade: rawGrade }], Math.max(1, partitioned.sessionTotalWirds));
@@ -1931,12 +1969,13 @@ async function tryAnswerInstantUserQuery(params: {
         target_date: string;
         parent_wird_id?: number | null;
         graded_at?: string | null;
+        created_at?: string | null;
         session_wird_count?: number | null;
         wird_type: string;
         content_title?: string;
         notes?: string;
       }>(
-        "SELECT id, status, target_date, parent_wird_id, graded_at, session_wird_count, wird_type, content_title, notes FROM student_wirds WHERE student_id = ? AND (status = 'pending' OR (status = 'graded' AND graded_at LIKE ?)) ORDER BY target_date ASC, id ASC",
+        "SELECT id, status, target_date, parent_wird_id, graded_at, created_at, session_wird_count, wird_type, content_title, notes FROM student_wirds WHERE student_id = ? AND (status = 'pending' OR (status = 'graded' AND graded_at LIKE ?)) ORDER BY target_date ASC, id ASC",
         params.userId,
         `${todayStr}%`
       );

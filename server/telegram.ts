@@ -1527,6 +1527,127 @@ export async function sendTelegramGroupNotification(params: {
   };
 }
 
+export async function sendTelegramParentAbsenceAlert(params: {
+  studentId: number;
+  attendanceDate: string;
+  reason?: string | null;
+  deductionApplied?: boolean;
+  deductionPoints?: number;
+  recordedByLabel?: string;
+}): Promise<{
+  sent: boolean;
+  skippedReason?: string;
+  error?: string;
+}> {
+  const settings = await getMessagingSettings();
+  const botToken = getEffectiveTelegramBotToken(settings);
+  if (!botToken) {
+    return { sent: false, skippedReason: 'توكن بوت تليجرام غير مضاف.' };
+  }
+
+  const student = await db.get<{
+    id: number;
+    full_name: string;
+    student_code: string | null;
+    parent_relation: string | null;
+    telegram_chat_id: string | null;
+    group_name: string | null;
+  }>(
+    `SELECT u.id, u.full_name, u.student_code, u.parent_relation, u.telegram_chat_id, g.name as group_name
+     FROM users u
+     LEFT JOIN groups g ON g.id = u.group_id
+     WHERE u.id = ? AND u.role = 'student'`,
+    params.studentId
+  );
+
+  if (!student) {
+    return { sent: false, skippedReason: 'الطالب غير موجود.' };
+  }
+
+  const chatId = typeof student.telegram_chat_id === 'string' ? student.telegram_chat_id.trim() : '';
+  if (!chatId) {
+    return { sent: false, skippedReason: 'ولي أمر الطالب لم يربط حسابه ببوت تليجرام بعد.' };
+  }
+
+  let formattedDateAr = params.attendanceDate;
+  try {
+    const parsed = new Date(`${params.attendanceDate}T12:00:00Z`);
+    if (Number.isFinite(parsed.getTime())) {
+      formattedDateAr = new Intl.DateTimeFormat('ar-EG', {
+        timeZone: 'Africa/Cairo',
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }).format(parsed);
+    }
+  } catch {
+    formattedDateAr = params.attendanceDate;
+  }
+
+  const cleanReason = typeof params.reason === 'string' ? params.reason.trim() : '';
+  const isGenericInternalReason =
+    !cleanReason ||
+    cleanReason === 'تسجيل غياب من شريط الطالب' ||
+    cleanReason === 'بأمر الشيخ عبر المساعد الذكي';
+
+  const deductionPts = Number(params.deductionPoints || 0);
+  const recipientLabel =
+    student.parent_relation === 'الطالب نفسه'
+      ? `تليجرام: ${student.full_name}`
+      : `تليجرام: ${student.parent_relation || 'ولي أمر'} ${student.full_name}`;
+
+  const greetingLine =
+    student.parent_relation === 'الطالب نفسه'
+      ? 'السلام عليكم ورحمة الله وبركاته،'
+      : 'السلام عليكم ورحمة الله وبركاته، ولي أمر الطالب الكريم،';
+
+  const msgText = [
+    `🕌 *${PLATFORM_BRAND_NAME}*`,
+    `⚠️ *إشعار غياب الطالب*`,
+    ``,
+    greetingLine,
+    `نحيطكم علماً بأن الطالب: *${student.full_name}*${student.student_code ? ` (${student.student_code})` : ''}`,
+    student.group_name ? `📚 الحلقة: ${student.group_name}` : '',
+    `قد تم تسجيل غيابه بتاريخ: 📅 *${formattedDateAr}* (${params.attendanceDate})`,
+    params.deductionApplied && deductionPts > 0 ? `🔻 خصم الغياب: -${deductionPts} نقطة` : '',
+    !isGenericInternalReason ? `📝 السبب / الملاحظة: ${cleanReason}` : '',
+    ``,
+    `نرجو متابعة الطالب والاطمئنان على سبب الغياب، وبارك الله فيكم وحفظ أبناءنا بالقرآن الكريم 🌿`,
+    params.recordedByLabel ? `— ${params.recordedByLabel}` : '',
+  ]
+    .filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''))
+    .join('\n');
+
+  const res = await sendTelegramMessage({
+    botToken,
+    chatId,
+    text: msgText,
+  });
+
+  await logMessagingMessage({
+    jobType: 'telegram_daily_absence_parent',
+    recipient: `tg:${chatId}`,
+    recipientName: recipientLabel,
+    studentId: student.id,
+    messageBody: msgText,
+    status: res.ok ? 'sent' : 'failed',
+    errorMessage: res.error,
+  }).catch(() => undefined);
+
+  if (!res.ok) {
+    await logTechnical(
+      'warn',
+      'telegram_parent_absence_alert',
+      `تعذر إرسال إشعار غياب لولي أمر الطالب ${student.full_name}`,
+      res.error
+    ).catch(() => undefined);
+    return { sent: false, error: res.error || 'تعذر إرسال رسالة الغياب لولي الأمر على تليجرام.' };
+  }
+
+  return { sent: true };
+}
+
 export async function sendTelegramDailyAbsenceReports(options?: {
   force?: boolean;
   actorLabel?: string;
@@ -1732,39 +1853,13 @@ export async function sendTelegramDailyAbsenceReports(options?: {
     }
 
     let groupSent = false;
-    let generalAlertsSent = 0;
+    const generalAlertsSent = 0;
     let failedCount = 0;
     let firstError: string | undefined;
 
-    // Fetch today's recent general broadcasts safely (Postgres & SQLite compatible GROUP BY)
-    let recentBroadcasts: Array<{ title: string; body: string; target_role: string | null }> = [];
-    try {
-      recentBroadcasts = await db.all<{ title: string; body: string; target_role: string | null }>(
-        `SELECT title, body, target_role
-         FROM notifications
-         WHERE substr(created_at, 1, 10) = ? AND target_role IN ('student', 'teacher')
-         GROUP BY title, body, target_role
-         ORDER BY MAX(id) DESC
-         LIMIT 3`,
-        todayCairo
-      );
-    } catch (broadcastErr) {
-      await logTechnical(
-        'warn',
-        'telegram_daily_broadcast_lookup',
-        'تعذر جلب التنبيهات العامة المرافقة لقائمة الغياب اليومي',
-        broadcastErr instanceof Error ? broadcastErr.message : String(broadcastErr)
-      ).catch(() => undefined);
-    }
+    const groupReportText = report.message;
 
-    let groupReportText = report.message;
-    if (recentBroadcasts.length > 0) {
-      const alertLines = recentBroadcasts.map((n) => `• *${n.title}*: ${n.body}`);
-      groupReportText += `\n\n📢 *التنبيهات العامة لليوم:*\n${alertLines.join('\n')}`;
-      generalAlertsSent = recentBroadcasts.length;
-    }
-
-    // Send daily absence list + general alerts ONLY to TELEGRAM_GROUP_CHAT_ID
+    // Send ONLY the daily absence report to TELEGRAM_GROUP_CHAT_ID
     const res = await sendTelegramMessage({
       botToken,
       chatId: groupChatId,

@@ -32,6 +32,7 @@ import {
 import {
   evaluateWirdSession,
   formatPointsSigned,
+  formatRemainingHoursMinutesAr,
   partitionStudentWirds,
   roundToOneDecimal,
 } from './wirdScoring.ts';
@@ -72,6 +73,7 @@ import {
   sendTelegramDailyAbsenceReports,
   sendTelegramGroupNotification,
   sendTelegramMessage,
+  sendTelegramParentAbsenceAlert,
   sendTelegramWeeklyReportsToParents,
   testSendToTelegramGroup,
   validateTelegramChatIdFormat,
@@ -4147,8 +4149,27 @@ export function registerRoutes(app: Express): void {
           impersonationSessionId: req.auth!.impersonation?.sessionId ?? null,
         });
 
+        let parentTelegramAlert: { sent: boolean; skippedReason?: string; error?: string } | undefined;
+        if (status === 'absent' && !result.wasAlreadyAbsent) {
+          try {
+            parentTelegramAlert = await sendTelegramParentAbsenceAlert({
+              studentId: sid,
+              attendanceDate: dateStr,
+              reason: typeof reason === 'string' ? reason.trim() : undefined,
+              deductionApplied: result.deductionApplied,
+              deductionPoints: result.absencePointsDeducted,
+              recordedByLabel: req.auth!.label,
+            });
+          } catch (tgErr) {
+            parentTelegramAlert = {
+              sent: false,
+              error: tgErr instanceof Error ? tgErr.message : 'تعذر إرسال إشعار تليجرام لولي الأمر.',
+            };
+          }
+        }
+
         broadcastCommunityEvent('platform:data_changed', { reason: 'attendance_updated', studentId: sid });
-        res.json(result);
+        res.json({ ...result, parentTelegramAlert });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'تعذر حفظ سجل الحضور والغياب في قاعدة البيانات.';
         console.error('Attendance marking error:', err);
@@ -6536,6 +6557,18 @@ export function registerRoutes(app: Express): void {
       }
 
       const todayCairo = getAcademyDateString();
+      const lockCheck = partitionStudentWirds(allStudentWirds, todayCairo);
+      for (const inp of cleanInputs) {
+        const unlockAtMs = lockCheck.unlockAtByWirdId[inp.wirdId];
+        if (unlockAtMs && unlockAtMs > Date.now()) {
+          const w = wirdById.get(inp.wirdId)!;
+          res.status(400).json({
+            error: `الورد «${w.content_title}» محدد لليوم التالي وسيظهر لتعليم الدرجة بعد ${formatRemainingHoursMinutesAr(unlockAtMs - Date.now())}.`,
+          });
+          return;
+        }
+      }
+
       const partitioned = partitionStudentWirds(allStudentWirds, todayCairo, seenIds);
       const sessionTotalWirds = Math.max(partitioned.sessionTotalWirds, cleanInputs.length);
 
@@ -6823,13 +6856,22 @@ export function registerRoutes(app: Express): void {
         target_date: string;
         parent_wird_id: number | null;
         graded_at: string | null;
+        created_at: string | null;
         session_wird_count: number | null;
       }>(
-        'SELECT id, status, target_date, parent_wird_id, graded_at, session_wird_count FROM student_wirds WHERE student_id = ?',
+        'SELECT id, status, target_date, parent_wird_id, graded_at, created_at, session_wird_count FROM student_wirds WHERE student_id = ?',
         wird.student_id
       );
 
       const todayCairo = getAcademyDateString();
+      const lockCheck = partitionStudentWirds(allStudentWirds, todayCairo);
+      const lockedUnlockAt = lockCheck.unlockAtByWirdId[wirdId];
+      if (lockedUnlockAt && lockedUnlockAt > Date.now()) {
+        res.status(400).json({
+          error: `الورد «${wird.content_title}» محدد لليوم التالي وسيظهر لتعليم الدرجة بعد ${formatRemainingHoursMinutesAr(lockedUnlockAt - Date.now())}.`,
+        });
+        return;
+      }
       const partitioned = partitionStudentWirds(allStudentWirds, todayCairo, new Set([wirdId]));
 
       let evaluated;
