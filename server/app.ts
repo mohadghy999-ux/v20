@@ -223,6 +223,38 @@ export function createApiApp(): Express {
     ]);
   });
 
+  app.get('/robots.txt', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const candidates = [
+      path.resolve(process.cwd(), 'public/robots.txt'),
+      path.resolve(process.cwd(), 'dist/robots.txt'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        res.sendFile(candidate);
+        return;
+      }
+    }
+    res.send('User-agent: *\nAllow: /\n');
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const candidates = [
+      path.resolve(process.cwd(), 'public/sitemap.xml'),
+      path.resolve(process.cwd(), 'dist/sitemap.xml'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        res.sendFile(candidate);
+        return;
+      }
+    }
+    res.status(404).send('Sitemap not found');
+  });
+
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
