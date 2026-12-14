@@ -139,7 +139,7 @@ export const LiveCastControl: React.FC<LiveCastControlProps> = ({
                 </div>
                 <span className="text-[10px] font-bold opacity-80">Master</span>
                 <span className="text-[10px] text-slate-500 leading-tight">
-                  يرسل التنقل والتمرير لحظياً كل 150ms
+                  يرسل التنقل والتمرير في نفس اللحظة
                 </span>
               </button>
 

@@ -16,6 +16,7 @@ export interface LiveSyncAuthScope {
 
 export interface LiveSyncStatePayload {
   senderId: string;
+  seq: number;
   accountScope: string;
   activeTab: string;
   scrollRatio: number;
@@ -192,6 +193,9 @@ export async function triggerLiveSyncEvent(
   const rawVersion = Number(body.dataVersion);
   const dataVersion = Number.isFinite(rawVersion) && rawVersion >= 0 ? Math.trunc(rawVersion) : 0;
 
+  const rawSeq = Number(body.seq);
+  const seq = Number.isFinite(rawSeq) && rawSeq >= 0 ? Math.trunc(rawSeq) : 0;
+
   const rawSenderId = typeof body.senderId === 'string' ? body.senderId.trim().slice(0, 80) : '';
   const senderId = rawSenderId || 'master';
 
@@ -200,6 +204,7 @@ export async function triggerLiveSyncEvent(
 
   const event: LiveSyncStatePayload = {
     senderId,
+    seq,
     accountScope,
     activeTab,
     scrollRatio,
@@ -215,29 +220,36 @@ export async function triggerLiveSyncEvent(
     if (firstKey) latestStateByAccount.delete(firstKey);
   }
 
+  // Broadcast immediately via WebSocket in-memory before awaiting network I/O
+  broadcastLiveSyncToAccount(accountScope, event);
+
   let pusherDelivered = false;
   let pusherError: string | null = null;
   const pusher = getPusherClient();
-  const persistPromise = persistLiveSyncState(accountScope, event);
 
-  if (pusher) {
-    try {
-      const response = await pusher.trigger(channelName, 'live-sync:update', event);
-      if (response && typeof response.status === 'number' && response.status >= 400) {
-        const bodyText = await response.text().catch(() => '');
-        pusherError = `Pusher HTTP ${response.status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`;
-        console.error('Pusher trigger non-2xx:', pusherError);
-      } else {
-        pusherDelivered = true;
+  const [, pusherOutcome] = await Promise.all([
+    persistLiveSyncState(accountScope, event),
+    (async () => {
+      if (!pusher) return { delivered: false, err: null as string | null };
+      try {
+        const response = await pusher.trigger(channelName, 'live-sync:update', event);
+        if (response && typeof response.status === 'number' && response.status >= 400) {
+          const bodyText = await response.text().catch(() => '');
+          const errMsg = `Pusher HTTP ${response.status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`;
+          console.error('Pusher trigger non-2xx:', errMsg);
+          return { delivered: false, err: errMsg };
+        }
+        return { delivered: true, err: null as string | null };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Pusher trigger error';
+        console.error('Pusher live-sync trigger failed:', err);
+        return { delivered: false, err: errMsg };
       }
-    } catch (err) {
-      pusherError = err instanceof Error ? err.message : 'Pusher trigger error';
-      console.error('Pusher live-sync trigger failed:', err);
-    }
-  }
+    })(),
+  ]);
 
-  broadcastLiveSyncToAccount(accountScope, event);
-  await persistPromise;
+  pusherDelivered = pusherOutcome.delivered;
+  pusherError = pusherOutcome.err;
 
   return {
     ok: true,
