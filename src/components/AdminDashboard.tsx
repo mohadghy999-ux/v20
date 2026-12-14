@@ -77,6 +77,7 @@ import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './Prev
 import { TopBarClock } from './TopBarClock';
 import { ChangePasswordCard } from './ChangePasswordCard';
 import { useLiveCast } from '../hooks/useLiveCast';
+import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
 
 const SupportChatPanel = lazy(() =>
@@ -205,6 +206,31 @@ const VALID_ADMIN_SECTIONS = new Set<AdminSection>([
   'security',
   'profile',
 ]);
+
+const ADMIN_SECTION_LABELS: Record<AdminSection, string> = {
+  dashboard: 'اللوحة الرئيسية',
+  leaderboard: 'لوحة الشرف والترتيب',
+  community: 'جروب المنصة',
+  students: 'إدارة الطلاب',
+  teachers: 'إدارة المعلمين',
+  student_access: 'معاينة حساب طالب',
+  troubleshooting: 'تشخيص وإصلاح المنصة',
+  database: 'حالة قاعدة البيانات',
+  ai_management: 'إدارة المساعد الذكي',
+  ai_student_chats: 'محادثات الطلاب مع AI',
+  rewards: 'الجوائز والمكافآت',
+  points: 'إدارة النقاط',
+  attendance: 'إدارة الحضور والغياب',
+  support: 'محادثات دعم الطلاب',
+  registration: 'إدارة التسجيل',
+  groups: 'إدارة الحلقات والتسميع',
+  reports: 'التقارير والإحصائيات',
+  audit: 'سجل التدقيق',
+  telegram_reports: 'الربط والتقارير',
+  settings: 'إعدادات المنصة',
+  security: 'إعدادات الأمان',
+  profile: 'حسابي',
+};
 
 interface AdminOverviewData {
   stats: {
@@ -711,6 +737,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     onRemoteDataUpdate: useCallback(() => {
       void loadOverview(true);
     }, [loadOverview]),
+  });
+
+  const floatingPiP = useFloatingPiP({
+    academyName: data?.settings?.academy_name || 'منصة الشيخ عمارة السعدني رحمه الله',
+    userName: isTeam ? 'فريق التطوير' : isSheikh ? `الشيخ ${session.label}` : `المعلم ${session.label}`,
+    tabLabel: ADMIN_SECTION_LABELS[section] || 'لوحة الإدارة',
+    summaryText: `الطلاب النشطون: ${data?.stats.activeStudents ?? 0} · غياب اليوم: ${data?.stats.todayAbsences ?? 0} · نقاط اليوم: ${data?.stats.todayPointsAwarded ?? 0}`,
+    syncEnabled: liveCast.enabled,
   });
 
   useEffect(() => {
@@ -1962,14 +1996,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <TopBarClock className="hidden xl:inline-flex" />
             <LiveCastControl
               enabled={liveCast.enabled}
-              role={liveCast.role}
               status={liveCast.status}
               transport={liveCast.transport}
               pusherConfigured={liveCast.pusherConfigured}
               lastSyncAt={liveCast.lastSyncAt}
               errorMsg={liveCast.errorMsg}
+              isPiPOpen={floatingPiP.isPiPOpen}
+              piPSupported={floatingPiP.piPSupported}
+              pipError={floatingPiP.pipError}
               onToggleEnabled={liveCast.toggleEnabled}
-              onSelectRole={liveCast.setRole}
+              onTogglePiP={floatingPiP.togglePiP}
             />
             <button
               type="button"

@@ -189,6 +189,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [remoteRecording, setRemoteRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -211,10 +212,59 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   const timerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<ChatItem[]>(messages);
+  messagesRef.current = messages;
+  const handlersRef = useRef<{
+    onRemoteEvent: (detail: Record<string, unknown>) => void;
+  }>({ onRemoteEvent: () => undefined });
+
+  const emitAiSync = (detail: Record<string, unknown>) => {
+    try {
+      window.dispatchEvent(new CustomEvent('dar:ai-sync-out', { detail }));
+    } catch {
+      // Ignore event dispatch failure
+    }
+  };
 
   useEffect(() => {
     pendingImageRef.current = pendingImage;
   }, [pendingImage]);
+
+  useEffect(() => {
+    const latest = messages[messages.length - 1];
+    let pipLine: string | null = null;
+    if (recording) {
+      pipLine = '🎙️ جاري التحدث الصوتي مع المساعد الذكي...';
+    } else if (remoteRecording) {
+      pipLine = '🎙️ يتم التحدث الصوتي الآن من الجهاز الآخر...';
+    } else if (latest && latest.id !== 'welcome' && latest.text) {
+      const prefix = latest.role === 'user' ? 'سؤال: ' : 'رد المساعد: ';
+      pipLine = `${prefix}${latest.text.replace(/\s+/g, ' ').trim().slice(0, 140)}`;
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('dar:pip-context', { detail: { line: pipLine } }));
+    } catch {
+      // Ignore
+    }
+  }, [messages, recording, remoteRecording]);
+
+  useEffect(() => {
+    const onRemoteAiEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<Record<string, unknown>>).detail;
+      if (detail) {
+        handlersRef.current.onRemoteEvent(detail);
+      }
+    };
+    window.addEventListener('dar:ai-sync-in', onRemoteAiEvent);
+    return () => {
+      window.removeEventListener('dar:ai-sync-in', onRemoteAiEvent);
+      try {
+        window.dispatchEvent(new CustomEvent('dar:pip-context', { detail: { line: null } }));
+      } catch {
+        // Ignore
+      }
+    };
+  }, []);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -270,11 +320,18 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   const getAudioContext = (): AudioContext | null => {
     if (typeof window === 'undefined') return null;
     if (!audioCtxRef.current) {
-      const Ctor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Ctor) return null;
-      audioCtxRef.current = new Ctor();
+      const w = window as unknown as {
+        __darSharedAudioCtx?: AudioContext;
+        webkitAudioContext?: typeof AudioContext;
+      };
+      if (w.__darSharedAudioCtx) {
+        audioCtxRef.current = w.__darSharedAudioCtx;
+      } else {
+        const Ctor = window.AudioContext || w.webkitAudioContext;
+        if (!Ctor) return null;
+        audioCtxRef.current = new Ctor();
+        w.__darSharedAudioCtx = audioCtxRef.current;
+      }
     }
     if (audioCtxRef.current.state === 'suspended') {
       void audioCtxRef.current.resume().catch(() => undefined);
@@ -803,7 +860,15 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     }
   };
 
-  const playRecitationTrack = (msgId: string, recitation: QuranRecitationPayload, trackIdx = 0) => {
+  const playRecitationTrack = (
+    msgId: string,
+    recitation: QuranRecitationPayload,
+    trackIdx = 0,
+    fromRemote = false
+  ) => {
+    if (!fromRemote) {
+      emitAiSync({ type: 'recitation_ctrl', action: 'play_track', msgId, trackIndex: trackIdx });
+    }
     playRecitationTrackInternal(msgId, recitation, trackIdx, 0);
   };
 
@@ -811,7 +876,14 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     return rec.reciterName || 'القارئ';
   }
 
-  const toggleRecitationPlay = (msgId: string, recitation: QuranRecitationPayload) => {
+  const toggleRecitationPlay = (
+    msgId: string,
+    recitation: QuranRecitationPayload,
+    fromRemote = false
+  ) => {
+    if (!fromRemote) {
+      emitAiSync({ type: 'recitation_ctrl', action: 'toggle', msgId, trackIndex: activeRecitation?.trackIndex || 0 });
+    }
     // Handle pause/resume for Web Audio API gapless playback
     if (
       activeRecitation?.msgId === msgId &&
@@ -861,12 +933,12 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         }
         audio.play().then(
           () => setActiveRecitation({ ...activeRecitation, isPlaying: true }),
-          () => playRecitationTrack(msgId, recitation, activeRecitation.trackIndex)
+          () => playRecitationTrack(msgId, recitation, activeRecitation.trackIndex, fromRemote)
         );
       }
       return;
     }
-    playRecitationTrack(msgId, recitation, 0);
+    playRecitationTrack(msgId, recitation, 0, true);
   };
 
   const playBase64Wav = (msgId: string, base64: string) => {
@@ -878,16 +950,55 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       setPlayingId(msgId);
       audio.onended = () => setPlayingId(null);
       audio.onerror = () => setPlayingId(null);
-      audio.play().catch(() => setPlayingId(null));
+      audio.play().catch(async () => {
+        // WebAudio fallback using already unlocked AudioContext (works reliably after LiveSync toggle)
+        try {
+          const ctx = getAudioContext();
+          if (!ctx) {
+            setPlayingId(null);
+            return;
+          }
+          const bin = atob(base64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+          const src = ctx.createBufferSource();
+          src.buffer = decoded;
+          src.connect(ctx.destination);
+          activeWebSourcesRef.current.add(src);
+          src.onended = () => {
+            activeWebSourcesRef.current.delete(src);
+            setPlayingId((prev) => (prev === msgId ? null : prev));
+          };
+          src.start(0);
+        } catch {
+          setPlayingId(null);
+        }
+      });
     } catch {
       setPlayingId(null);
     }
   };
 
-  const handlePlayOrFetchTts = async (item: ChatItem, silentOnFailure = false) => {
+  const handlePlayOrFetchTts = async (
+    item: ChatItem,
+    silentOnFailure = false,
+    fromRemote = false
+  ) => {
     if (playingId === item.id) {
       stopAudioPlayback();
+      if (!fromRemote) {
+        emitAiSync({ type: 'tts_toggle', msgId: item.id, stopOnly: true });
+      }
       return;
+    }
+    if (!fromRemote && !silentOnFailure) {
+      emitAiSync({
+        type: 'tts_toggle',
+        msgId: item.id,
+        text: item.text.slice(0, 1800),
+        stopOnly: false,
+      });
     }
     if (item.audioBase64) {
       playBase64Wav(item.id, item.audioBase64);
@@ -929,12 +1040,15 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     return alternating;
   };
 
-  const handleClearChat = () => {
+  const handleClearChat = (fromRemote = false) => {
     stopAudioPlayback();
     stopRecitationPlayback();
     setLocalError(null);
     setPendingImage(null);
     setMessages((prev) => prev.slice(0, 1));
+    if (!fromRemote) {
+      emitAiSync({ type: 'clear_chat' });
+    }
   };
 
   const handleImageFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1031,6 +1145,24 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     const userMsgId = retryUserMsgId || `u_${Date.now()}`;
     const assistantMsgId = `a_${Date.now() + 1}`;
 
+    const compactSyncRecitation = (
+      rec?: QuranRecitationPayload | null
+    ): QuranRecitationPayload | null => {
+      if (!rec || !rec.tracks?.length) return null;
+      const trimmed: QuranRecitationPayload = {
+        ...rec,
+        tracks: rec.tracks.slice(0, 8),
+      };
+      try {
+        if (JSON.stringify(trimmed).length > 3500) {
+          return { ...trimmed, tracks: trimmed.tracks.slice(0, 3) };
+        }
+      } catch {
+        return null;
+      }
+      return trimmed;
+    };
+
     if (retryUserMsgId) {
       setMessages((prev) => [
         ...prev.map((m) =>
@@ -1062,6 +1194,16 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
       setPrompt('');
       setPendingImage(null);
+      emitAiSync({
+        type: 'chat_start',
+        userMsg: {
+          id: userMsg.id,
+          role: 'user',
+          text: userMsg.text.slice(0, 800),
+          createdAt: userMsg.createdAt,
+        },
+        assistantMsgId,
+      });
     }
 
     setSending(true);
@@ -1098,13 +1240,40 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         prev.map((m) => (m.id === assistantMsgId ? completedMsg : m))
       );
 
+      const autoPlayMode: 'recitation' | 'tts' | 'none' =
+        res.recitation && res.recitation.tracks.length > 0
+          ? 'recitation'
+          : autoSpeak && finalReply
+          ? 'tts'
+          : 'none';
+
+      emitAiSync({
+        type: 'chat_commit',
+        userMsg: {
+          id: userMsgId,
+          role: 'user',
+          text: displayText.slice(0, 800),
+          createdAt: new Date().toISOString(),
+        },
+        assistantMsg: {
+          id: completedMsg.id,
+          role: 'assistant',
+          text: finalReply.slice(0, 2200),
+          streaming: false,
+          actions: (res.actionsExecuted || []).slice(0, 4),
+          recitation: compactSyncRecitation(res.recitation),
+          createdAt: completedMsg.createdAt,
+        },
+        autoPlay: autoPlayMode,
+      });
+
       if (res.recitation && res.recitation.tracks.length > 0) {
-        playRecitationTrack(assistantMsgId, res.recitation, 0);
+        playRecitationTrack(assistantMsgId, res.recitation, 0, true);
       } else if (autoSpeak && finalReply) {
         if (res.audioBase64) {
           playBase64Wav(assistantMsgId, res.audioBase64);
         } else {
-          void handlePlayOrFetchTts(completedMsg, true);
+          void handlePlayOrFetchTts(completedMsg, true, true);
         }
       }
       if ((res.actionsExecuted || []).some((a) => a.ok) && onActionsExecuted) {
@@ -1284,6 +1453,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         streamRef.current = null;
         setRecording(false);
         setRecordSeconds(0);
+        emitAiSync({ type: 'voice_recording', active: false });
 
         if (cancelRecordRef.current) return;
 
@@ -1337,13 +1507,52 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           };
 
           setMessages((prev) => [...prev, userMsg, assistantMsg]);
+
+          const autoPlayMode: 'recitation' | 'tts' | 'none' =
+            res.recitation && res.recitation.tracks.length > 0
+              ? 'recitation'
+              : autoSpeak && res.reply
+              ? 'tts'
+              : 'none';
+
+          const syncedRecitation =
+            res.recitation && res.recitation.tracks?.length
+              ? { ...res.recitation, tracks: res.recitation.tracks.slice(0, 8) }
+              : null;
+
+          emitAiSync({
+            type: 'chat_commit',
+            userMsg: {
+              id: userMsg.id,
+              role: 'user',
+              viaVoice: true,
+              text: userMsg.text.slice(0, 800),
+              createdAt: userMsg.createdAt,
+            },
+            assistantMsg: {
+              id: assistantMsg.id,
+              role: 'assistant',
+              text: assistantMsg.text.slice(0, 2200),
+              streaming: false,
+              actions: (assistantMsg.actions || []).slice(0, 4),
+              recitation:
+                syncedRecitation && JSON.stringify(syncedRecitation).length <= 3500
+                  ? syncedRecitation
+                  : syncedRecitation
+                  ? { ...syncedRecitation, tracks: syncedRecitation.tracks.slice(0, 3) }
+                  : null,
+              createdAt: assistantMsg.createdAt,
+            },
+            autoPlay: autoPlayMode,
+          });
+
           if (res.recitation && res.recitation.tracks.length > 0) {
-            playRecitationTrack(assistantMsg.id, res.recitation, 0);
+            playRecitationTrack(assistantMsg.id, res.recitation, 0, true);
           } else if (autoSpeak) {
             if (res.audioBase64) {
               playBase64Wav(assistantMsg.id, res.audioBase64);
             } else {
-              void handlePlayOrFetchTts(assistantMsg, true);
+              void handlePlayOrFetchTts(assistantMsg, true, true);
             }
           }
           if ((res.actionsExecuted || []).some((a) => a.ok) && onActionsExecuted) {
@@ -1360,10 +1569,12 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       recorder.start();
       setRecording(true);
       setRecordSeconds(0);
+      emitAiSync({ type: 'voice_recording', active: true });
       timerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => s + 1);
       }, 1000);
     } catch {
+      emitAiSync({ type: 'voice_recording', active: false });
       setLocalError('يرجى السماح بالوصول إلى الميكروفون من إعدادات المتصفح.');
     }
   };
@@ -1372,6 +1583,108 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     cancelRecordRef.current = cancel;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
+    }
+  };
+
+  handlersRef.current.onRemoteEvent = (ev) => {
+    const kind = String(ev.type || '');
+    if (kind === 'voice_recording') {
+      setRemoteRecording(Boolean(ev.active));
+      return;
+    }
+    if (kind === 'clear_chat') {
+      handleClearChat(true);
+      return;
+    }
+    if (kind === 'auto_speak') {
+      const nextVal = Boolean(ev.enabled);
+      if (!nextVal) stopAudioPlayback();
+      setAutoSpeak(nextVal);
+      return;
+    }
+    if (kind === 'prompt_set') {
+      setPrompt(String(ev.prompt || ''));
+      return;
+    }
+    if (kind === 'chat_start') {
+      const u = ev.userMsg as ChatItem | undefined;
+      const aId = typeof ev.assistantMsgId === 'string' ? ev.assistantMsgId : `a_${Date.now()}`;
+      if (!u) return;
+      setPrompt('');
+      setPendingImage(null);
+      setMessages((prev) => {
+        const filtered = prev.filter((m) => m.id !== u.id && m.id !== aId);
+        return [
+          ...filtered,
+          u,
+          {
+            id: aId,
+            role: 'assistant',
+            text: '',
+            streaming: true,
+            createdAt: new Date().toISOString(),
+          },
+        ];
+      });
+      return;
+    }
+    if (kind === 'chat_commit') {
+      setRemoteRecording(false);
+      const u = ev.userMsg as ChatItem | undefined;
+      const a = ev.assistantMsg as ChatItem | undefined;
+      if (!a) return;
+      setMessages((prev) => {
+        const next = [...prev];
+        if (u && !next.some((m) => m.id === u.id)) {
+          next.push(u);
+        }
+        const aIdx = next.findIndex((m) => m.id === a.id);
+        if (aIdx >= 0) {
+          next[aIdx] = a;
+        } else {
+          next.push(a);
+        }
+        return next;
+      });
+      const autoPlay = String(ev.autoPlay || 'none');
+      if (autoPlay === 'recitation' && a.recitation && a.recitation.tracks?.length > 0) {
+        playRecitationTrack(a.id, a.recitation, 0, true);
+      } else if (autoPlay === 'tts' && a.text) {
+        void handlePlayOrFetchTts(a, true, true);
+      }
+      if ((a.actions || []).some((act) => act.ok) && onActionsExecuted) {
+        void Promise.resolve(onActionsExecuted()).catch(() => undefined);
+      }
+      return;
+    }
+    if (kind === 'tts_toggle') {
+      const msgId = String(ev.msgId || '');
+      if (ev.stopOnly) {
+        stopAudioPlayback();
+        return;
+      }
+      const existing = messagesRef.current.find((m) => m.id === msgId);
+      const targetItem: ChatItem = existing || {
+        id: msgId || `tts_${Date.now()}`,
+        role: 'assistant',
+        text: String(ev.text || ''),
+        createdAt: new Date().toISOString(),
+      };
+      if (targetItem.text) {
+        void handlePlayOrFetchTts(targetItem, true, true);
+      }
+      return;
+    }
+    if (kind === 'recitation_ctrl') {
+      const msgId = String(ev.msgId || '');
+      const existing = messagesRef.current.find((m) => m.id === msgId);
+      if (!existing?.recitation) return;
+      const trackIdx = typeof ev.trackIndex === 'number' ? ev.trackIndex : 0;
+      if (ev.action === 'toggle') {
+        toggleRecitationPlay(msgId, existing.recitation, true);
+      } else {
+        playRecitationTrack(msgId, existing.recitation, trackIdx, true);
+      }
     }
   };
 
@@ -1441,7 +1754,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           {messages.length > 1 && (
             <button
               type="button"
-              onClick={handleClearChat}
+              data-sync-self-managed="true"
+              onClick={() => handleClearChat(false)}
               className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
             >
               مسح المحادثة
@@ -1449,9 +1763,12 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           )}
           <button
             type="button"
+            data-sync-self-managed="true"
             onClick={() => {
-              if (autoSpeak) stopAudioPlayback();
-              setAutoSpeak((v) => !v);
+              const next = !autoSpeak;
+              if (!next) stopAudioPlayback();
+              setAutoSpeak(next);
+              emitAiSync({ type: 'auto_speak', enabled: next });
             }}
             className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap cursor-pointer ${
               autoSpeak ? 'bg-sky-50 text-[#0086BA] border border-sky-200' : 'bg-slate-100 text-slate-600'
@@ -1479,8 +1796,12 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           <button
             key={cmd}
             type="button"
+            data-sync-self-managed="true"
             disabled={isDisabledForUser}
-            onClick={() => setPrompt(cmd)}
+            onClick={() => {
+              setPrompt(cmd);
+              emitAiSync({ type: 'prompt_set', prompt: cmd });
+            }}
             className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#00A8E8] hover:bg-sky-50 disabled:opacity-50 cursor-pointer"
           >
             {cmd}
@@ -1626,6 +1947,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                         {rec.tracks.length > 1 && (
                           <button
                             type="button"
+                            data-sync-self-managed="true"
                             disabled={currentIdx <= 0}
                             onClick={() => playRecitationTrack(m.id, rec, Math.max(0, currentIdx - 1))}
                             title="الآية السابقة"
@@ -1636,6 +1958,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                         )}
                         <button
                           type="button"
+                          data-sync-self-managed="true"
                           onClick={() => toggleRecitationPlay(m.id, rec)}
                           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer"
                         >
@@ -1652,6 +1975,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                         {rec.tracks.length > 1 && (
                           <button
                             type="button"
+                            data-sync-self-managed="true"
                             disabled={currentIdx >= rec.tracks.length - 1}
                             onClick={() =>
                               playRecitationTrack(m.id, rec, Math.min(rec.tracks.length - 1, currentIdx + 1))
@@ -1687,6 +2011,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                             <button
                               key={`${m.id}_tr_${idx}_${tr.reciterId}_${tr.ayahNumber}`}
                               type="button"
+                              data-sync-self-managed="true"
                               onClick={() => playRecitationTrack(m.id, rec, idx)}
                               className={`rounded-lg px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
                                 isCurrent
@@ -1710,6 +2035,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                 <div className="mt-2 flex items-center justify-end">
                   <button
                     type="button"
+                    data-sync-self-managed="true"
                     onClick={() => handlePlayOrFetchTts(m)}
                     className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-sky-50 hover:text-[#0086BA] cursor-pointer"
                   >
@@ -1767,6 +2093,14 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         </div>
       )}
 
+      {/* Remote Peer Voice Recording Banner */}
+      {remoteRecording && !recording && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-sky-300 bg-sky-50 px-4 py-2 text-xs font-extrabold text-sky-800">
+          <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-ping shrink-0" />
+          <span>يتم الآن التحدث صوتياً من الجهاز المتصل الآخر — سيصل السؤال والرد على الجهازين معاً...</span>
+        </div>
+      )}
+
       {/* Input, Image, Camera & Voice Bar */}
       <div className="flex flex-wrap items-center gap-2">
         {recording ? (
@@ -1781,6 +2115,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                data-sync-self-managed="true"
                 onClick={() => stopVoiceRecording(true)}
                 className="rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
@@ -1788,6 +2123,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               </button>
               <button
                 type="button"
+                data-sync-self-managed="true"
                 onClick={() => stopVoiceRecording(false)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
               >
@@ -1806,6 +2142,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           >
             <button
               type="button"
+              data-sync-self-managed="true"
               disabled={sending || isDisabledForUser}
               onClick={startVoiceRecording}
               title="اضغط للتحدث بالصوت"
@@ -1836,6 +2173,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             </button>
             <input
               type="text"
+              data-sync-id="ai-prompt-input"
               placeholder={
                 isDisabledForUser
                   ? 'المساعد الذكي معطّل حالياً من إدارة المنصة'
@@ -1852,6 +2190,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             />
             <button
               type="submit"
+              data-sync-self-managed="true"
               disabled={sending || isDisabledForUser || (!prompt.trim() && !pendingImage)}
               className="inline-flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shrink-0"
             >

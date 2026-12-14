@@ -9,9 +9,38 @@ interface AuthenticatedClient {
   userId?: number;
   role?: string;
   teamSessionId?: number;
+  impersonationStudentId?: number;
+  impersonationStudentName?: string;
 }
 
+export type LiveSyncWsRelayFn = (
+  auth: {
+    kind: 'team' | 'user';
+    role: 'team' | 'sheikh' | 'teacher' | 'student';
+    userId?: number;
+    teamSessionId?: number;
+    impersonation?: {
+      sessionId: number;
+      studentId: number;
+      studentName: string;
+    };
+  },
+  rawBody: unknown,
+  excludeWs: WebSocket
+) => void;
+
 const clients = new Set<AuthenticatedClient>();
+let liveSyncWsRelay: LiveSyncWsRelayFn | null = null;
+
+export function registerLiveSyncWsRelay(fn: LiveSyncWsRelayFn): void {
+  liveSyncWsRelay = fn;
+}
+
+function normalizeWsRole(kind: 'team' | 'user', role?: string): 'team' | 'sheikh' | 'teacher' | 'student' {
+  if (kind === 'team') return 'team';
+  if (role === 'sheikh' || role === 'teacher') return role;
+  return 'student';
+}
 
 export function setupWebSocket(server: HttpServer): void {
   const wss = new WebSocketServer({ noServer: true });
@@ -32,10 +61,51 @@ export function setupWebSocket(server: HttpServer): void {
 
     ws.on('message', async (raw) => {
       try {
-        const msg = JSON.parse(raw.toString()) as { type?: string; token?: string; kind?: string };
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          token?: string;
+          kind?: string;
+          impersonateId?: number | string | null;
+          payload?: unknown;
+        };
+
+        if (msg.type === 'ping') {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send('{"type":"pong"}');
+          }
+          return;
+        }
+
+        // Ultra-fast full-duplex upstream live-sync event (zero DB auth per event!)
+        if (msg.type === 'live-sync:emit') {
+          if (!authenticated || !liveSyncWsRelay || !msg.payload) return;
+          const role = normalizeWsRole(client.kind, client.role);
+          liveSyncWsRelay(
+            {
+              kind: client.kind,
+              role,
+              userId: client.userId,
+              teamSessionId: client.teamSessionId,
+              ...(client.impersonationStudentId
+                ? {
+                    impersonation: {
+                      sessionId: Number(msg.impersonateId) || 0,
+                      studentId: client.impersonationStudentId,
+                      studentName: client.impersonationStudentName || '',
+                    },
+                  }
+                : {}),
+            },
+            msg.payload,
+            ws
+          );
+          return;
+        }
+
         if (msg.type === 'auth' && typeof msg.token === 'string' && msg.token.length > 0) {
           const tokenHash = hashToken(msg.token);
           const now = new Date().toISOString();
+          const reqImpId = msg.impersonateId ? Number(msg.impersonateId) : 0;
 
           if (msg.kind === 'team') {
             const teamSession = await db.get<{ id: number; revoked_at: string | null; expires_at: string }>(
@@ -43,15 +113,13 @@ export function setupWebSocket(server: HttpServer): void {
               tokenHash
             );
 
+            let teamAuthed = false;
             if (teamSession) {
               if (!teamSession.revoked_at && teamSession.expires_at > now) {
                 client.kind = 'team';
                 client.teamSessionId = teamSession.id;
                 client.role = 'team';
-                authenticated = true;
-                clients.add(client);
-                ws.send(JSON.stringify({ type: 'auth:ok', role: 'team' }));
-                return;
+                teamAuthed = true;
               }
             } else {
               const verified = verifySessionToken(msg.token);
@@ -60,12 +128,32 @@ export function setupWebSocket(server: HttpServer): void {
                 if (access?.is_enabled) {
                   client.kind = 'team';
                   client.role = 'team';
-                  authenticated = true;
-                  clients.add(client);
-                  ws.send(JSON.stringify({ type: 'auth:ok', role: 'team' }));
-                  return;
+                  teamAuthed = true;
                 }
               }
+            }
+
+            if (teamAuthed) {
+              if (Number.isInteger(reqImpId) && reqImpId > 0) {
+                const imp = await db.get<{ student_id: number; full_name: string }>(
+                  `SELECT imp.student_id, u.full_name
+                   FROM team_impersonation_sessions imp
+                   JOIN users u ON u.id = imp.student_id
+                   WHERE imp.id = ? AND imp.ended_at IS NULL`,
+                  reqImpId
+                );
+                if (imp) {
+                  client.impersonationStudentId = imp.student_id;
+                  client.impersonationStudentName = imp.full_name;
+                }
+              } else {
+                client.impersonationStudentId = undefined;
+                client.impersonationStudentName = undefined;
+              }
+              authenticated = true;
+              clients.add(client);
+              ws.send(JSON.stringify({ type: 'auth:ok', role: 'team' }));
+              return;
             }
           } else {
             const userSession = await db.get<{
@@ -167,18 +255,28 @@ export function broadcastCommunityEvent(eventType: string, payload: unknown): vo
   }
 }
 
-export function broadcastLiveSyncToAccount(accountKey: string, payload: unknown): void {
+export function broadcastLiveSyncToAccount(
+  accountKey: string,
+  payload: unknown,
+  excludeWs?: WebSocket
+): void {
   const data = JSON.stringify({ type: 'live-sync:update', payload });
   for (const c of clients) {
+    if (c.ws === excludeWs) continue;
     if (c.ws.readyState !== WebSocket.OPEN) continue;
     if (accountKey === 'team') {
-      if (c.kind === 'team') {
+      if (c.kind === 'team' && !c.impersonationStudentId) {
         c.ws.send(data);
       }
       continue;
     }
     if (accountKey.startsWith('team_imp_')) {
-      if (c.kind === 'team') {
+      const targetStudentId = Number(accountKey.slice(9));
+      if (
+        c.kind === 'team' &&
+        Number.isFinite(targetStudentId) &&
+        c.impersonationStudentId === targetStudentId
+      ) {
         c.ws.send(data);
       }
       continue;

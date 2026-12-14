@@ -1,31 +1,43 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Monitor, Radio, Smartphone, Power, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
-import type { LiveCastRole, LiveCastStatus, LiveCastTransport } from '../hooks/useLiveCast';
+import {
+  Radio,
+  Power,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  PictureInPicture2,
+  ArrowLeftRight,
+} from 'lucide-react';
+import type { LiveCastStatus, LiveCastTransport } from '../hooks/useLiveCast';
 
 interface LiveCastControlProps {
   enabled: boolean;
-  role: LiveCastRole;
   status: LiveCastStatus;
   transport: LiveCastTransport;
   pusherConfigured: boolean | null;
   lastSyncAt: string | null;
   errorMsg: string | null;
+  isPiPOpen?: boolean;
+  piPSupported?: boolean;
+  pipError?: string | null;
   compact?: boolean;
   onToggleEnabled: () => void;
-  onSelectRole: (role: LiveCastRole) => void;
+  onTogglePiP?: () => void;
 }
 
 export const LiveCastControl: React.FC<LiveCastControlProps> = ({
   enabled,
-  role,
   status,
   transport,
   pusherConfigured,
   lastSyncAt,
   errorMsg,
+  isPiPOpen = false,
+  piPSupported = true,
+  pipError = null,
   compact = false,
   onToggleEnabled,
-  onSelectRole,
+  onTogglePiP,
 }) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -41,11 +53,10 @@ export const LiveCastControl: React.FC<LiveCastControlProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [open]);
 
-  const roleBadgeLabel = role === 'master' ? 'تحكم (Master)' : 'عرض (Viewer)';
   const transportLabel = transport === 'pusher' ? 'Pusher' : transport === 'ws' ? 'WS' : 'مباشر HTTP';
 
   return (
-    <div ref={containerRef} className="relative max-w-full shrink-0">
+    <div ref={containerRef} data-sync-ignore="true" className="relative max-w-full shrink-0">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
@@ -53,41 +64,33 @@ export const LiveCastControl: React.FC<LiveCastControlProps> = ({
           compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3.5 py-1.5 text-xs'
         } ${
           enabled
-            ? role === 'master'
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 shadow-[0_4px_12px_-4px_rgba(16,185,129,0.35)] hover:bg-emerald-100'
-              : 'border-sky-300 bg-sky-50 text-sky-800 shadow-[0_4px_12px_-4px_rgba(14,165,233,0.35)] hover:bg-sky-100'
+            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 shadow-[0_4px_12px_-4px_rgba(16,185,129,0.35)] hover:bg-emerald-100'
+            : isPiPOpen
+            ? 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
         }`}
-        title="مزامنة الشاشة المباشرة بين الأجهزة المفتوحة بنفس الحساب"
+        title="مزامنة الشاشة المباشرة المتبادلة والنافذة العائمة فوق المواقع"
       >
         <span className="relative flex h-2 w-2 shrink-0">
           {enabled && status !== 'error' && (
-            <span
-              className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                role === 'master' ? 'bg-emerald-500' : 'bg-sky-500'
-              }`}
-            />
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 bg-emerald-500" />
           )}
           <span
             className={`relative inline-flex rounded-full h-2 w-2 ${
               !enabled
-                ? 'bg-slate-300'
+                ? isPiPOpen
+                  ? 'bg-sky-500'
+                  : 'bg-slate-300'
                 : status === 'error'
                 ? 'bg-rose-500'
-                : role === 'master'
-                ? 'bg-emerald-500'
-                : 'bg-sky-500'
+                : 'bg-emerald-500'
             }`}
           />
         </span>
         <span className="truncate">مزامنة الشاشة المباشرة 📡</span>
         {enabled && (
-          <span
-            className={`hidden sm:inline rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
-              role === 'master' ? 'bg-emerald-600 text-white' : 'bg-sky-600 text-white'
-            }`}
-          >
-            {roleBadgeLabel}
+          <span className="hidden sm:inline rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+            متبادل
           </span>
         )}
       </button>
@@ -95,22 +98,22 @@ export const LiveCastControl: React.FC<LiveCastControlProps> = ({
       {open && (
         <div
           dir="rtl"
-          className="fixed inset-x-3 top-16 mx-auto w-auto max-w-[380px] sm:inset-auto sm:top-auto sm:mx-0 sm:absolute sm:left-0 sm:right-auto sm:mt-2 sm:w-[320px] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl z-50 space-y-3.5 text-right"
+          className="fixed inset-x-3 top-16 mx-auto w-auto max-w-[390px] sm:inset-auto sm:top-auto sm:mx-0 sm:absolute sm:left-0 sm:right-auto sm:mt-2 sm:w-[340px] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl z-50 space-y-3.5 text-right"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-                <Radio className="h-4 w-4 text-sky-600 shrink-0" />
-                <span>المزامنة التفاعلية المباشرة</span>
+                <Radio className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>المزامنة المتبادلة المباشرة</span>
               </div>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                مرآة فورية بين الأجهزة المفتوحة بنفس الحساب للتنقل والتمرير وتحديث البيانات.
+                الجهازان يعرضان بعضهما في نفس اللحظة: أي ضغطة أو كتابة أو صوت AI على الكمبيوتر تتنفذ فوراً على الموبايل والعكس.
               </p>
             </div>
             <button
               type="button"
               onClick={onToggleEnabled}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
                 enabled
                   ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
                   : 'bg-emerald-600 text-white hover:bg-emerald-700'
@@ -121,48 +124,48 @@ export const LiveCastControl: React.FC<LiveCastControlProps> = ({
             </button>
           </div>
 
-          <div className="space-y-2">
-            <div className="text-[11px] font-bold text-slate-600">اختر دور هذا الجهاز:</div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => onSelectRole('master')}
-                className={`flex flex-col items-start gap-1 rounded-xl border p-2.5 text-right transition cursor-pointer ${
-                  role === 'master'
-                    ? 'border-emerald-500 bg-emerald-50/70 text-emerald-900 ring-1 ring-emerald-500/30'
-                    : 'border-slate-200 bg-slate-50/50 text-slate-700 hover:bg-slate-100/70'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-extrabold">
-                  <Smartphone className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                  <span>جهاز التحكم</span>
-                </div>
-                <span className="text-[10px] font-bold opacity-80">Master</span>
-                <span className="text-[10px] text-slate-500 leading-tight">
-                  يرسل التنقل والتمرير في نفس اللحظة
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onSelectRole('viewer')}
-                className={`flex flex-col items-start gap-1 rounded-xl border p-2.5 text-right transition cursor-pointer ${
-                  role === 'viewer'
-                    ? 'border-sky-500 bg-sky-50/70 text-sky-900 ring-1 ring-sky-500/30'
-                    : 'border-slate-200 bg-slate-50/50 text-slate-700 hover:bg-slate-100/70'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-extrabold">
-                  <Monitor className="h-3.5 w-3.5 shrink-0 text-sky-600" />
-                  <span>شاشة العرض</span>
-                </div>
-                <span className="text-[10px] font-bold opacity-80">Viewer</span>
-                <span className="text-[10px] text-slate-500 leading-tight">
-                  يتابع جهاز التحكم بسلاسة تلقائياً
-                </span>
-              </button>
+          <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3 py-2.5 flex items-center gap-2.5">
+            <ArrowLeftRight className="h-4 w-4 text-emerald-700 shrink-0" />
+            <div className="text-[11px] leading-relaxed text-emerald-950 font-semibold">
+              تم توحيد التحكم: بمجرد التشغيل يصبح الكمبيوتر والموبايل مرآة واحدة متبادلة بدون تحديد جهاز إرسال أو عرض.
             </div>
           </div>
+
+          {onTogglePiP && piPSupported && (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={onTogglePiP}
+                className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition cursor-pointer ${
+                  isPiPOpen
+                    ? 'border-sky-500 bg-sky-50 text-sky-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-sky-50/70 hover:border-sky-300'
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <PictureInPicture2 className="h-4 w-4 text-sky-600 shrink-0" />
+                  <span className="truncate">
+                    {isPiPOpen ? 'إغلاق النافذة العائمة فوق المواقع' : 'عرض مستمر فوق أي موقع آخر (PiP)'}
+                  </span>
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                    isPiPOpen ? 'bg-sky-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {isPiPOpen ? 'مفتوحة' : 'فتح'}
+                </span>
+              </button>
+              <p className="text-[10px] text-slate-500 leading-relaxed px-0.5">
+                تُبقي الشاشة والرد الصوتي ظاهرين في نافذة صغيرة دائمة حتى لو خرجت من المنصة وفتحت أي موقع أو تطبيق آخر.
+              </p>
+              {pipError && (
+                <div className="text-[10px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                  {pipError}
+                </div>
+              )}
+            </div>
+          )}
 
           {enabled && (
             <div
@@ -188,9 +191,7 @@ export const LiveCastControl: React.FC<LiveCastControlProps> = ({
                       ? 'جارٍ الاتصال بالمزامنة...'
                       : status === 'error'
                       ? 'تعذر الاتصال'
-                      : role === 'master'
-                      ? 'البث المباشر نشط من هذا الجهاز'
-                      : 'شاشة العرض تستقبل الآن بسلاسة'}
+                      : 'المزامنة المتبادلة نشطة بين الأجهزة'}
                   </span>
                 </span>
                 {transport && (
@@ -206,7 +207,7 @@ export const LiveCastControl: React.FC<LiveCastControlProps> = ({
               )}
               {lastSyncAt && (
                 <div className="text-[10px] opacity-80">
-                  آخر تحديث: {new Date(lastSyncAt).toLocaleTimeString('ar-EG')}
+                  آخر مزامنة: {new Date(lastSyncAt).toLocaleTimeString('ar-EG')}
                 </div>
               )}
               {pusherConfigured === false && !errorMsg && (

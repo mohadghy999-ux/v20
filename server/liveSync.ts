@@ -1,6 +1,7 @@
 import Pusher from 'pusher';
+import type { WebSocket } from 'ws';
 import { db } from './db.ts';
-import { broadcastLiveSyncToAccount } from './realtime.ts';
+import { broadcastLiveSyncToAccount, registerLiveSyncWsRelay } from './realtime.ts';
 
 export interface LiveSyncAuthScope {
   kind: 'team' | 'user';
@@ -17,17 +18,22 @@ export interface LiveSyncAuthScope {
 export interface LiveSyncStatePayload {
   senderId: string;
   seq: number;
+  kind?: 'state' | 'action' | 'ai';
   accountScope: string;
   activeTab: string;
   scrollRatio: number;
   dataVersion: number;
   updatedData: Record<string, unknown> | null;
+  action?: Record<string, unknown> | null;
+  aiEvent?: Record<string, unknown> | null;
   actorRole: string;
   updatedAt: string;
 }
 
-const MAX_UPDATED_DATA_BYTES = 32_768;
+const MAX_UPDATED_DATA_BYTES = 16_384;
+const MAX_EVENT_SUBPAYLOAD_BYTES = 6_144;
 const latestStateByAccount = new Map<string, LiveSyncStatePayload>();
+const lastDbPersistAtByAccount = new Map<string, number>();
 
 let cachedPusher: Pusher | null = null;
 let cachedSignature = '';
@@ -137,13 +143,13 @@ export function authorizeLiveSyncChannel(
   return { ok: true, authResponse };
 }
 
-function sanitizeUpdatedData(raw: unknown): Record<string, unknown> | null {
+function sanitizeJsonRecord(raw: unknown, maxBytes: number): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
   }
   try {
     const serialized = JSON.stringify(raw);
-    if (!serialized || serialized.length > MAX_UPDATED_DATA_BYTES) {
+    if (!serialized || Buffer.byteLength(serialized, 'utf8') > maxBytes) {
       return null;
     }
     return JSON.parse(serialized) as Record<string, unknown>;
@@ -153,6 +159,7 @@ function sanitizeUpdatedData(raw: unknown): Record<string, unknown> | null {
 }
 
 async function persistLiveSyncState(accountScope: string, event: LiveSyncStatePayload): Promise<void> {
+  lastDbPersistAtByAccount.set(accountScope, Date.now());
   try {
     await db.run(
       `INSERT INTO live_sync_states (account_scope, payload_json, updated_at)
@@ -169,18 +176,17 @@ async function persistLiveSyncState(accountScope: string, event: LiveSyncStatePa
   }
 }
 
-export async function triggerLiveSyncEvent(
-  auth: LiveSyncAuthScope,
-  rawBody: unknown
-): Promise<{
-  ok: boolean;
-  pusherDelivered: boolean;
-  pusherError: string | null;
-  wsDelivered: boolean;
+function buildLiveSyncEvent(auth: LiveSyncAuthScope, rawBody: unknown): {
+  accountScope: string;
   channelName: string;
   event: LiveSyncStatePayload;
-}> {
+  pusherPayload: LiveSyncStatePayload;
+} {
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
+
+  const rawKind = typeof body.kind === 'string' ? body.kind.trim() : '';
+  const kind: 'state' | 'action' | 'ai' =
+    rawKind === 'action' ? 'action' : rawKind === 'ai' ? 'ai' : 'state';
 
   const rawTab = typeof body.activeTab === 'string' ? body.activeTab.trim() : '';
   const activeTab = rawTab && /^[a-zA-Z0-9_-]{1,64}$/.test(rawTab) ? rawTab : 'overview';
@@ -197,19 +203,27 @@ export async function triggerLiveSyncEvent(
   const seq = Number.isFinite(rawSeq) && rawSeq >= 0 ? Math.trunc(rawSeq) : 0;
 
   const rawSenderId = typeof body.senderId === 'string' ? body.senderId.trim().slice(0, 80) : '';
-  const senderId = rawSenderId || 'master';
+  const senderId = rawSenderId || 'peer';
 
   const accountScope = resolveLiveSyncAccountKey(auth);
   const channelName = resolveLiveSyncChannel(auth);
 
+  const sanitizedAction = kind === 'action' ? sanitizeJsonRecord(body.action, MAX_EVENT_SUBPAYLOAD_BYTES) : null;
+  const sanitizedAiEvent = kind === 'ai' ? sanitizeJsonRecord(body.aiEvent, MAX_EVENT_SUBPAYLOAD_BYTES) : null;
+  const sanitizedUpdatedData =
+    kind === 'state' ? sanitizeJsonRecord(body.updatedData, MAX_UPDATED_DATA_BYTES) : null;
+
   const event: LiveSyncStatePayload = {
     senderId,
     seq,
+    kind,
     accountScope,
     activeTab,
     scrollRatio,
     dataVersion,
-    updatedData: sanitizeUpdatedData(body.updatedData),
+    updatedData: sanitizedUpdatedData,
+    ...(sanitizedAction ? { action: sanitizedAction } : {}),
+    ...(sanitizedAiEvent ? { aiEvent: sanitizedAiEvent } : {}),
     actorRole: auth.role,
     updatedAt: new Date().toISOString(),
   };
@@ -219,6 +233,56 @@ export async function triggerLiveSyncEvent(
     const firstKey = latestStateByAccount.keys().next().value;
     if (firstKey) latestStateByAccount.delete(firstKey);
   }
+
+  let pusherPayload: LiveSyncStatePayload = event;
+  try {
+    if (Buffer.byteLength(JSON.stringify(event), 'utf8') > 8_800 && event.updatedData) {
+      pusherPayload = { ...event, updatedData: null };
+    }
+  } catch {
+    // Keep original
+  }
+
+  return { accountScope, channelName, event, pusherPayload };
+}
+
+// Fast-path upstream WebSocket relay: sub-millisecond in-memory WS broadcast + non-blocking DB/Pusher sync
+function handleWsLiveSyncRelay(auth: LiveSyncAuthScope, rawBody: unknown, excludeWs: WebSocket): void {
+  const prevState = latestStateByAccount.get(resolveLiveSyncAccountKey(auth));
+  const { accountScope, channelName, event, pusherPayload } = buildLiveSyncEvent(auth, rawBody);
+
+  // 1) Broadcast instantaneously to all peer WebSocket connections (<1ms)
+  broadcastLiveSyncToAccount(accountScope, event, excludeWs);
+
+  // 2) Persist asynchronously only for high-value events, tab shifts, or every >=220ms during rapid scrolling
+  const now = Date.now();
+  const lastPersist = lastDbPersistAtByAccount.get(accountScope) || 0;
+  const tabChanged = !prevState || prevState.activeTab !== event.activeTab;
+  if (event.kind !== 'state' || tabChanged || now - lastPersist >= 220) {
+    void persistLiveSyncState(accountScope, event);
+  }
+
+  // 3) Forward to Pusher asynchronously for cross-edge devices if configured
+  const pusher = getPusherClient();
+  if (pusher && (event.kind !== 'state' || tabChanged || now - lastPersist >= 90)) {
+    void pusher.trigger(channelName, 'live-sync:update', pusherPayload).catch(() => undefined);
+  }
+}
+
+registerLiveSyncWsRelay(handleWsLiveSyncRelay);
+
+export async function triggerLiveSyncEvent(
+  auth: LiveSyncAuthScope,
+  rawBody: unknown
+): Promise<{
+  ok: boolean;
+  pusherDelivered: boolean;
+  pusherError: string | null;
+  wsDelivered: boolean;
+  channelName: string;
+  event: LiveSyncStatePayload;
+}> {
+  const { accountScope, channelName, event, pusherPayload } = buildLiveSyncEvent(auth, rawBody);
 
   // Broadcast immediately via WebSocket in-memory before awaiting network I/O
   broadcastLiveSyncToAccount(accountScope, event);
@@ -232,7 +296,7 @@ export async function triggerLiveSyncEvent(
     (async () => {
       if (!pusher) return { delivered: false, err: null as string | null };
       try {
-        const response = await pusher.trigger(channelName, 'live-sync:update', event);
+        const response = await pusher.trigger(channelName, 'live-sync:update', pusherPayload);
         if (response && typeof response.status === 'number' && response.status >= 400) {
           const bodyText = await response.text().catch(() => '');
           const errMsg = `Pusher HTTP ${response.status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`;
@@ -263,6 +327,11 @@ export async function triggerLiveSyncEvent(
 
 export async function getLatestLiveSyncState(auth: LiveSyncAuthScope): Promise<LiveSyncStatePayload | null> {
   const accountScope = resolveLiveSyncAccountKey(auth);
+  const cached = latestStateByAccount.get(accountScope) || null;
+  // On non-serverless dedicated runtime, in-memory state is authoritative & avoids redundant DB queries
+  if (!process.env.VERCEL && cached) {
+    return cached;
+  }
   try {
     const row = await db.get<{ payload_json: string; updated_at: string }>(
       'SELECT payload_json, updated_at FROM live_sync_states WHERE account_scope = ?',
@@ -271,7 +340,6 @@ export async function getLatestLiveSyncState(auth: LiveSyncAuthScope): Promise<L
     if (row?.payload_json) {
       const parsed = JSON.parse(row.payload_json) as LiveSyncStatePayload;
       if (parsed && typeof parsed.activeTab === 'string') {
-        const cached = latestStateByAccount.get(accountScope);
         if (!cached || (parsed.updatedAt && parsed.updatedAt >= cached.updatedAt)) {
           latestStateByAccount.set(accountScope, parsed);
           return parsed;
@@ -281,5 +349,5 @@ export async function getLatestLiveSyncState(auth: LiveSyncAuthScope): Promise<L
   } catch {
     // Fallback to in-memory cache
   }
-  return latestStateByAccount.get(accountScope) || null;
+  return cached;
 }

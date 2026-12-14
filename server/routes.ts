@@ -7678,6 +7678,11 @@ export function registerRoutes(app: Express): void {
     authenticate,
     ah(async (req: AuthenticatedRequest, res) => {
       const state = await getLatestLiveSyncState(req.auth!);
+      const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
+      if (since && state?.updatedAt === since) {
+        res.json({ unchanged: true, updatedAt: state.updatedAt });
+        return;
+      }
       res.json({ state });
     })
   );

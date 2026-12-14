@@ -51,6 +51,7 @@ import { TopBarClock } from './TopBarClock';
 import { SalawatBanner } from './SalawatBanner';
 import { ChangePasswordCard } from './ChangePasswordCard';
 import { useLiveCast } from '../hooks/useLiveCast';
+import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
 
 const SupportChatPanel = lazy(() =>
@@ -550,6 +551,15 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const presentCount = data?.attendance.filter((a) => a.status === 'present').length ?? 0;
   const totalPagesRead = data?.memorization.reduce((acc, m) => acc + (Number(m.pages_count) || 0), 0) ?? 0;
+  const activeTabLabel = navItems.find((n) => n.id === activeTab)?.label || 'لوحة الطالب';
+
+  const floatingPiP = useFloatingPiP({
+    academyName: data?.academyName || 'منصة الشيخ عمارة السعدني رحمه الله',
+    userName: data?.student?.full_name || session.label,
+    tabLabel: activeTabLabel,
+    summaryText: `رصيد النقاط: ${data?.points?.balance ?? 0} · الأوراد المطلوبة: ${pendingWirds.length} · الحضور: ${presentCount}`,
+    syncEnabled: liveCast.enabled,
+  });
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-hidden calm-ambient-bg text-slate-800 flex flex-col">
@@ -602,14 +612,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             <LiveCastControl
               compact
               enabled={liveCast.enabled}
-              role={liveCast.role}
               status={liveCast.status}
               transport={liveCast.transport}
               pusherConfigured={liveCast.pusherConfigured}
               lastSyncAt={liveCast.lastSyncAt}
               errorMsg={liveCast.errorMsg}
+              isPiPOpen={floatingPiP.isPiPOpen}
+              piPSupported={floatingPiP.piPSupported}
+              pipError={floatingPiP.pipError}
               onToggleEnabled={liveCast.toggleEnabled}
-              onSelectRole={liveCast.setRole}
+              onTogglePiP={floatingPiP.togglePiP}
             />
             <button
               type="button"
@@ -811,14 +823,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             <div className="flex items-center gap-2.5">
               <LiveCastControl
                 enabled={liveCast.enabled}
-                role={liveCast.role}
                 status={liveCast.status}
                 transport={liveCast.transport}
                 pusherConfigured={liveCast.pusherConfigured}
                 lastSyncAt={liveCast.lastSyncAt}
                 errorMsg={liveCast.errorMsg}
+                isPiPOpen={floatingPiP.isPiPOpen}
+                piPSupported={floatingPiP.piPSupported}
+                pipError={floatingPiP.pipError}
                 onToggleEnabled={liveCast.toggleEnabled}
-                onSelectRole={liveCast.setRole}
+                onTogglePiP={floatingPiP.togglePiP}
               />
               <TopBarClock />
             </div>
@@ -840,6 +854,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
             <div
               ref={pillsScrollRef}
+              data-sync-tab-bar="true"
               className="no-scrollbar flex flex-1 min-w-0 max-w-full items-center gap-2 overflow-x-auto py-1"
             >
               {navItems.map((item) => {
