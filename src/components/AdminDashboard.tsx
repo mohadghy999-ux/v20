@@ -2053,7 +2053,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 gap-6 px-4 py-6 sm:px-6">
+      <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 flex-col lg:flex-row gap-6 px-3 py-5 sm:px-6">
         {/* Sidebar */}
         <aside
           className={`${
@@ -2125,7 +2125,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </aside>
 
         {/* Main Viewport */}
-        <main className="flex-1 min-w-0 space-y-6">
+        <main className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden space-y-6">
           {isTeam && data?.settings?.maintenance_mode ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-bold text-rose-900">
               <div className="flex items-center gap-2">

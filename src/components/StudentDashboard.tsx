@@ -798,7 +798,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         </aside>
 
         {/* Center Main Workspace */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-5">
+        <main className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden p-3 sm:p-6 lg:p-7 space-y-5">
           {/* Desktop Slim Top Bar with Clock, Live Cast & Date */}
           <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white/85 px-4 py-2.5 shadow-[0_4px_18px_-8px_rgba(15,23,42,0.06)]">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
@@ -828,7 +828,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           <SalawatBanner />
 
           {/* Top Pill Filters with Circular Arrows (matching El-Khetta) */}
-          <div className="flex items-center gap-2">
+          <div className="flex w-full max-w-full min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => scrollTopPills('right')}
@@ -840,7 +840,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
             <div
               ref={pillsScrollRef}
-              className="no-scrollbar flex flex-1 items-center gap-2 overflow-x-auto py-1"
+              className="no-scrollbar flex flex-1 min-w-0 max-w-full items-center gap-2 overflow-x-auto py-1"
             >
               {navItems.map((item) => {
                 const active = activeTab === item.id;
@@ -897,7 +897,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               جاري تحميل لوحة الطالب...
             </div>
           ) : (
-            <div key={activeTab} className="animate-fade-slide-up space-y-5">
+            <div key={activeTab} className="animate-fade-slide-up w-full max-w-full min-w-0 space-y-5">
               {/* OVERVIEW */}
               {activeTab === 'overview' && (
                 <div className="space-y-5">

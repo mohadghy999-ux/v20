@@ -7676,8 +7676,9 @@ export function registerRoutes(app: Express): void {
   app.get(
     '/api/live-sync/state',
     authenticate,
-    ah((req: AuthenticatedRequest, res) => {
-      res.json({ state: getLatestLiveSyncState(req.auth!) });
+    ah(async (req: AuthenticatedRequest, res) => {
+      const state = await getLatestLiveSyncState(req.auth!);
+      res.json({ state });
     })
   );
 

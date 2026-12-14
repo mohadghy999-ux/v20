@@ -5,6 +5,7 @@ import { apiRequest } from '../lib/api';
 
 export type LiveCastRole = 'master' | 'viewer';
 export type LiveCastStatus = 'idle' | 'connecting' | 'connected' | 'error';
+export type LiveCastTransport = 'pusher' | 'ws' | 'http' | null;
 
 export interface LiveSyncEventPayload {
   senderId: string;
@@ -35,6 +36,7 @@ interface UseLiveCastOptions {
 }
 
 const THROTTLE_MS = 150;
+const HTTP_FALLBACK_POLL_MS = 450;
 
 function generateSenderId(): string {
   try {
@@ -49,10 +51,25 @@ function generateSenderId(): string {
 
 function getCurrentScrollRatio(): number {
   const doc = document.documentElement;
-  const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+  const scrollHeight = Math.max(doc.scrollHeight, document.body?.scrollHeight || 0);
+  const maxScroll = Math.max(0, scrollHeight - window.innerHeight);
   if (maxScroll <= 1) return 0;
-  const current = window.scrollY || doc.scrollTop || 0;
+  const current = Math.max(window.scrollY || 0, doc.scrollTop || 0, document.body?.scrollTop || 0);
   return Math.round(Math.min(1, Math.max(0, current / maxScroll)) * 10_000) / 10_000;
+}
+
+function formatPusherErrorDetail(err: unknown): string {
+  if (!err || typeof err !== 'object') return 'تعذر الاتصال بخادم Pusher.';
+  const e = err as {
+    error?: { data?: { code?: number; message?: string }; message?: string };
+    data?: { code?: number; message?: string };
+    message?: string;
+  };
+  const code = e.error?.data?.code ?? e.data?.code;
+  const msg = e.error?.data?.message || e.data?.message || e.error?.message || e.message;
+  if (code && msg) return `Pusher (${code}): ${msg}`;
+  if (msg) return `Pusher: ${msg}`;
+  return 'تعذر الاتصال بخادم Pusher — تم التبديل للمزامنة التلقائية عبر الخادم.';
 }
 
 export function useLiveCast({
@@ -94,7 +111,7 @@ export function useLiveCast({
   });
 
   const [status, setStatus] = useState<LiveCastStatus>('idle');
-  const [transport, setTransport] = useState<'pusher' | 'ws' | null>(null);
+  const [transport, setTransport] = useState<LiveCastTransport>(null);
   const [pusherConfigured, setPusherConfigured] = useState<boolean | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -120,7 +137,7 @@ export function useLiveCast({
     }
   }, [prefStorageKey, enabled, role]);
 
-  // Master: throttled 150ms emitter to POST /api/live-sync
+  // Master: throttled 150ms emitter to POST /api/live-sync (+ BroadcastChannel for same-browser tabs)
   const lastEmitAtRef = useRef<number>(0);
   const trailingTimerRef = useRef<number | null>(null);
   const emitInFlightRef = useRef<boolean>(false);
@@ -133,24 +150,41 @@ export function useLiveCast({
     }
     emitInFlightRef.current = true;
     lastEmitAtRef.current = Date.now();
+    const snapshotPayload = {
+      senderId: senderIdRef.current,
+      activeTab: activeTabRef.current,
+      scrollRatio: getCurrentScrollRatio(),
+      dataVersion: dataVersionRef.current,
+      updatedData: updatedDataRef.current,
+    };
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel(`dar_live_cast_v1_${accountKey}`);
+        bc.postMessage({
+          ...snapshotPayload,
+          accountScope: accountKey,
+          updatedAt: new Date().toISOString(),
+        });
+        bc.close();
+      }
+    } catch {
+      // Ignore BroadcastChannel restriction
+    }
+
     try {
       const res = await apiRequest<{
         ok: boolean;
         pusherDelivered?: boolean;
+        pusherError?: string | null;
         event?: LiveSyncEventPayload;
       }>('/api/live-sync', {
         method: 'POST',
-        body: JSON.stringify({
-          senderId: senderIdRef.current,
-          activeTab: activeTabRef.current,
-          scrollRatio: getCurrentScrollRatio(),
-          dataVersion: dataVersionRef.current,
-          updatedData: updatedDataRef.current,
-        }),
+        body: JSON.stringify(snapshotPayload),
       });
       setStatus('connected');
-      setTransport(res.pusherDelivered ? 'pusher' : 'ws');
-      setErrorMsg(null);
+      setTransport(res.pusherDelivered ? 'pusher' : 'http');
+      setErrorMsg(res.pusherError ? `تنبيه Pusher (${res.pusherError}) — البث مستمر عبر الخادم` : null);
       setLastSyncAt(res.event?.updatedAt || new Date().toISOString());
     } catch (err) {
       setStatus('error');
@@ -164,7 +198,7 @@ export function useLiveCast({
         }, THROTTLE_MS);
       }
     }
-  }, []);
+  }, [accountKey]);
 
   const scheduleThrottledSync = useCallback(() => {
     const now = Date.now();
@@ -232,9 +266,9 @@ export function useLiveCast({
     scheduleThrottledSync();
   }, [enabled, role, activeTab, dataVersion, scheduleThrottledSync]);
 
-  // Viewer lifecycle: subscribe via Pusher (+ WS fallback + initial state hydration)
+  // Viewer lifecycle: subscribe via Pusher (+ WS + BroadcastChannel + resilient HTTP DB fallback polling)
   const lastRemoteVersionRef = useRef<number>(-1);
-  const lastAppliedAtRef = useRef<string>('');
+  const lastAppliedFingerprintRef = useRef<string>('');
   const scrollTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -250,6 +284,10 @@ export function useLiveCast({
     let cancelled = false;
     let pusherInstance: Pusher | null = null;
     let channel: Channel | null = null;
+    let pollTimer: number | null = null;
+    let pollInFlight = false;
+    let pusherLive = false;
+    let bc: BroadcastChannel | null = null;
 
     setStatus('connecting');
     setErrorMsg(null);
@@ -257,10 +295,10 @@ export function useLiveCast({
     const applyRemoteEvent = (payload: LiveSyncEventPayload | null | undefined) => {
       if (cancelled || !payload) return;
       if (payload.senderId === senderIdRef.current) return;
-      if (payload.updatedAt && payload.updatedAt === lastAppliedAtRef.current) return;
-      if (payload.updatedAt) {
-        lastAppliedAtRef.current = payload.updatedAt;
-      }
+
+      const fingerprint = `${payload.updatedAt || ''}|${payload.activeTab}|${payload.scrollRatio}|${payload.dataVersion}`;
+      if (fingerprint === lastAppliedFingerprintRef.current) return;
+      lastAppliedFingerprintRef.current = fingerprint;
       setLastSyncAt(payload.updatedAt || new Date().toISOString());
 
       const targetTab = typeof payload.activeTab === 'string' && payload.activeTab ? payload.activeTab : '';
@@ -284,7 +322,8 @@ export function useLiveCast({
       const performSmoothScroll = () => {
         if (cancelled) return;
         const doc = document.documentElement;
-        const maxScroll = Math.max(0, doc.scrollHeight - window.innerHeight);
+        const scrollHeight = Math.max(doc.scrollHeight, document.body?.scrollHeight || 0);
+        const maxScroll = Math.max(0, scrollHeight - window.innerHeight);
         const targetTop = Math.round(ratio * maxScroll);
         window.scrollTo({
           top: targetTop,
@@ -301,9 +340,38 @@ export function useLiveCast({
         scrollTimerRef.current = window.setTimeout(() => {
           scrollTimerRef.current = null;
           requestAnimationFrame(performSmoothScroll);
-        }, 90);
+        }, 100);
       } else {
         requestAnimationFrame(performSmoothScroll);
+      }
+    };
+
+    const startHttpFallbackPolling = () => {
+      if (pollTimer !== null || cancelled) return;
+      pollTimer = window.setInterval(async () => {
+        if (cancelled || pusherLive || pollInFlight || document.visibilityState !== 'visible') return;
+        pollInFlight = true;
+        try {
+          const stateRes = await apiRequest<{ state: LiveSyncEventPayload | null }>('/api/live-sync/state');
+          if (!cancelled && !pusherLive) {
+            setStatus('connected');
+            setTransport((prev) => (prev === 'pusher' ? 'pusher' : 'http'));
+            if (stateRes?.state) {
+              applyRemoteEvent(stateRes.state);
+            }
+          }
+        } catch {
+          // Ignore transient poll error and retry next tick
+        } finally {
+          pollInFlight = false;
+        }
+      }, HTTP_FALLBACK_POLL_MS);
+    };
+
+    const stopHttpFallbackPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
       }
     };
 
@@ -311,12 +379,25 @@ export function useLiveCast({
       const customEvt = evt as CustomEvent<LiveSyncEventPayload>;
       if (customEvt.detail) {
         setTransport((prev) => prev || 'ws');
-        setStatus((prev) => (prev === 'connecting' ? 'connected' : prev));
+        setStatus('connected');
         applyRemoteEvent(customEvt.detail);
       }
     };
 
     window.addEventListener('dar:live-sync-ws', handleWsEvent);
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel(`dar_live_cast_v1_${accountKey}`);
+        bc.onmessage = (evt) => {
+          if (evt.data && typeof evt.data === 'object') {
+            applyRemoteEvent(evt.data as LiveSyncEventPayload);
+          }
+        };
+      }
+    } catch {
+      bc = null;
+    }
 
     const bootstrapViewer = async () => {
       try {
@@ -332,10 +413,14 @@ export function useLiveCast({
           applyRemoteEvent(stateRes.state);
         }
 
+        // Start fast DB-backed polling immediately while Pusher connects (automatically paused once Pusher is live)
+        startHttpFallbackPolling();
+
         if (cfg.configured && cfg.key) {
           pusherInstance = new Pusher(cfg.key, {
             cluster: cfg.cluster || 'eu',
             forceTLS: true,
+            disableStats: true,
             channelAuthorization: {
               customHandler: ({ socketId, channelName }, callback) => {
                 apiRequest<{ auth: string; channel_data?: string }>('/api/live-sync/auth', {
@@ -358,44 +443,78 @@ export function useLiveCast({
 
           pusherInstance.connection.bind('connected', () => {
             if (!cancelled) {
-              setStatus('connected');
-              setTransport('pusher');
               setErrorMsg(null);
             }
           });
 
-          pusherInstance.connection.bind('error', () => {
+          pusherInstance.connection.bind('disconnected', () => {
             if (!cancelled) {
-              setStatus('error');
-              setErrorMsg('تعذر الاتصال بخادم Pusher المباشر.');
+              pusherLive = false;
+              setTransport('http');
+              startHttpFallbackPolling();
+            }
+          });
+
+          pusherInstance.connection.bind('unavailable', () => {
+            if (!cancelled) {
+              pusherLive = false;
+              setStatus('connected');
+              setTransport('http');
+              startHttpFallbackPolling();
+            }
+          });
+
+          pusherInstance.connection.bind('failed', () => {
+            if (!cancelled) {
+              pusherLive = false;
+              setStatus('connected');
+              setTransport('http');
+              startHttpFallbackPolling();
+            }
+          });
+
+          pusherInstance.connection.bind('error', (err: unknown) => {
+            if (!cancelled) {
+              pusherLive = false;
+              setStatus('connected');
+              setTransport('http');
+              setErrorMsg(formatPusherErrorDetail(err));
+              startHttpFallbackPolling();
             }
           });
 
           channel = pusherInstance.subscribe(cfg.channelName);
           channel.bind('pusher:subscription_succeeded', () => {
             if (!cancelled) {
+              pusherLive = true;
               setStatus('connected');
               setTransport('pusher');
               setErrorMsg(null);
+              stopHttpFallbackPolling();
             }
           });
-          channel.bind('pusher:subscription_error', () => {
+          channel.bind('pusher:subscription_error', (err: unknown) => {
             if (!cancelled) {
-              setStatus('error');
-              setErrorMsg('تم رفض الاشتراك في قناة المزامنة.');
+              pusherLive = false;
+              setStatus('connected');
+              setTransport('http');
+              setErrorMsg(formatPusherErrorDetail(err));
+              startHttpFallbackPolling();
             }
           });
           channel.bind('live-sync:update', (payload: LiveSyncEventPayload) => {
             if (!cancelled) {
+              pusherLive = true;
               setStatus('connected');
               setTransport('pusher');
+              setErrorMsg(null);
+              stopHttpFallbackPolling();
               applyRemoteEvent(payload);
             }
           });
         } else {
-          // Fallback over existing authenticated WebSocket relay on dedicated servers
           setStatus('connected');
-          setTransport('ws');
+          setTransport('http');
         }
       } catch (err) {
         if (!cancelled) {
@@ -409,7 +528,11 @@ export function useLiveCast({
 
     return () => {
       cancelled = true;
+      stopHttpFallbackPolling();
       window.removeEventListener('dar:live-sync-ws', handleWsEvent);
+      if (bc) {
+        bc.close();
+      }
       if (scrollTimerRef.current !== null) {
         window.clearTimeout(scrollTimerRef.current);
         scrollTimerRef.current = null;

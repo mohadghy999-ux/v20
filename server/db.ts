@@ -890,6 +890,12 @@ const SQLITE_SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_student_ai_chat_student ON student_ai_chat_logs(student_id, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS live_sync_states (
+    account_scope TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS schema_migrations (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version TEXT NOT NULL,
@@ -1396,6 +1402,12 @@ const POSTGRES_SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_student_ai_chat_student ON student_ai_chat_logs(student_id, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS live_sync_states (
+    account_scope TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS schema_migrations (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version TEXT NOT NULL,
@@ -1403,7 +1415,7 @@ const POSTGRES_SCHEMA_SQL = `
   );
 `;
 
-const CURRENT_PG_SCHEMA_VERSION = '2026-12-14-v20-3';
+const CURRENT_PG_SCHEMA_VERSION = '2026-12-14-v20-4';
 
 async function readPgSchemaFastState(queryable: pg.Pool | pg.PoolClient): Promise<{
   version: string | null;

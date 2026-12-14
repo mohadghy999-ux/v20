@@ -1,4 +1,5 @@
 import Pusher from 'pusher';
+import { db } from './db.ts';
 import { broadcastLiveSyncToAccount } from './realtime.ts';
 
 export interface LiveSyncAuthScope {
@@ -30,16 +31,21 @@ const latestStateByAccount = new Map<string, LiveSyncStatePayload>();
 let cachedPusher: Pusher | null = null;
 let cachedSignature = '';
 
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
 function readPusherCredentials(): {
   appId: string;
   key: string;
   secret: string;
   cluster: string;
 } {
-  const appId = (process.env.PUSHER_APP_ID || '').trim();
-  const key = (process.env.PUSHER_KEY || process.env.VITE_PUSHER_KEY || '').trim();
-  const secret = (process.env.PUSHER_SECRET || '').trim();
-  const cluster = (process.env.PUSHER_CLUSTER || process.env.VITE_PUSHER_CLUSTER || 'eu').trim() || 'eu';
+  const appId = cleanEnvValue(process.env.PUSHER_APP_ID);
+  const key = cleanEnvValue(process.env.PUSHER_KEY || process.env.VITE_PUSHER_KEY);
+  const secret = cleanEnvValue(process.env.PUSHER_SECRET);
+  const cluster = cleanEnvValue(process.env.PUSHER_CLUSTER || process.env.VITE_PUSHER_CLUSTER) || 'eu';
   return { appId, key, secret, cluster };
 }
 
@@ -145,12 +151,30 @@ function sanitizeUpdatedData(raw: unknown): Record<string, unknown> | null {
   }
 }
 
+async function persistLiveSyncState(accountScope: string, event: LiveSyncStatePayload): Promise<void> {
+  try {
+    await db.run(
+      `INSERT INTO live_sync_states (account_scope, payload_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(account_scope) DO UPDATE SET
+         payload_json = excluded.payload_json,
+         updated_at = excluded.updated_at`,
+      accountScope,
+      JSON.stringify(event),
+      event.updatedAt
+    );
+  } catch (err) {
+    console.error('Failed to persist live_sync_states:', err);
+  }
+}
+
 export async function triggerLiveSyncEvent(
   auth: LiveSyncAuthScope,
   rawBody: unknown
 ): Promise<{
   ok: boolean;
   pusherDelivered: boolean;
+  pusherError: string | null;
   wsDelivered: boolean;
   channelName: string;
   event: LiveSyncStatePayload;
@@ -192,28 +216,58 @@ export async function triggerLiveSyncEvent(
   }
 
   let pusherDelivered = false;
+  let pusherError: string | null = null;
   const pusher = getPusherClient();
+  const persistPromise = persistLiveSyncState(accountScope, event);
+
   if (pusher) {
     try {
-      await pusher.trigger(channelName, 'live-sync:update', event);
-      pusherDelivered = true;
+      const response = await pusher.trigger(channelName, 'live-sync:update', event);
+      if (response && typeof response.status === 'number' && response.status >= 400) {
+        const bodyText = await response.text().catch(() => '');
+        pusherError = `Pusher HTTP ${response.status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`;
+        console.error('Pusher trigger non-2xx:', pusherError);
+      } else {
+        pusherDelivered = true;
+      }
     } catch (err) {
+      pusherError = err instanceof Error ? err.message : 'Pusher trigger error';
       console.error('Pusher live-sync trigger failed:', err);
     }
   }
 
   broadcastLiveSyncToAccount(accountScope, event);
+  await persistPromise;
 
   return {
     ok: true,
     pusherDelivered,
+    pusherError,
     wsDelivered: true,
     channelName,
     event,
   };
 }
 
-export function getLatestLiveSyncState(auth: LiveSyncAuthScope): LiveSyncStatePayload | null {
+export async function getLatestLiveSyncState(auth: LiveSyncAuthScope): Promise<LiveSyncStatePayload | null> {
   const accountScope = resolveLiveSyncAccountKey(auth);
+  try {
+    const row = await db.get<{ payload_json: string; updated_at: string }>(
+      'SELECT payload_json, updated_at FROM live_sync_states WHERE account_scope = ?',
+      accountScope
+    );
+    if (row?.payload_json) {
+      const parsed = JSON.parse(row.payload_json) as LiveSyncStatePayload;
+      if (parsed && typeof parsed.activeTab === 'string') {
+        const cached = latestStateByAccount.get(accountScope);
+        if (!cached || (parsed.updatedAt && parsed.updatedAt >= cached.updatedAt)) {
+          latestStateByAccount.set(accountScope, parsed);
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // Fallback to in-memory cache
+  }
   return latestStateByAccount.get(accountScope) || null;
 }
