@@ -94,6 +94,7 @@ export function createApiApp(): Express {
     })
   );
   app.use(express.json({ limit: '16mb' }));
+  app.use(express.urlencoded({ extended: false }));
 
   app.get('/api/platform-guide-video', (req, res) => {
     const p = resolveFullGuideVideoPath();

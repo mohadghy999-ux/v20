@@ -76,6 +76,8 @@ import { ChallengeCountdownBanner } from './ChallengeCountdownBanner';
 import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './PreviousChallengeWinnersView';
 import { TopBarClock } from './TopBarClock';
 import { ChangePasswordCard } from './ChangePasswordCard';
+import { useLiveCast } from '../hooks/useLiveCast';
+import { LiveCastControl } from './LiveCastControl';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -178,6 +180,31 @@ type AdminSection =
   | 'settings'
   | 'security'
   | 'profile';
+
+const VALID_ADMIN_SECTIONS = new Set<AdminSection>([
+  'dashboard',
+  'leaderboard',
+  'community',
+  'students',
+  'teachers',
+  'student_access',
+  'troubleshooting',
+  'database',
+  'ai_management',
+  'ai_student_chats',
+  'rewards',
+  'points',
+  'attendance',
+  'support',
+  'registration',
+  'groups',
+  'reports',
+  'audit',
+  'telegram_reports',
+  'settings',
+  'security',
+  'profile',
+]);
 
 interface AdminOverviewData {
   stats: {
@@ -467,6 +494,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const hasLoadedOverviewRef = useRef(false);
   const lastOverviewAtRef = useRef(0);
   const overviewInFlightRef = useRef<Promise<void> | null>(null);
+  const [liveDataVersion, setLiveDataVersion] = useState(0);
 
   // Forms state
   const [newStudent, setNewStudent] = useState({
@@ -483,6 +511,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     scheduleDays: 'السبت,الإثنين,الأربعاء',
     dailyTargetPages: '1',
   });
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<number | null>(null);
+  const [deletingGroupId, setDeletingGroupId] = useState<number | null>(null);
   const [memForm, setMemForm] = useState({
     studentId: '',
     surahName: 'البقرة',
@@ -630,6 +660,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         hasLoadedOverviewRef.current = true;
         lastOverviewAtRef.current = Date.now();
         setData(ov);
+        setLiveDataVersion((v) => v + 1);
         try {
           const serialized = JSON.stringify(ov);
           if (serialized.length <= 450_000) {
@@ -658,6 +689,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     overviewInFlightRef.current = promise;
     return promise;
   }, [adminOverviewCacheKey]);
+
+  const liveCast = useLiveCast({
+    accountKey: session.kind === 'team' ? 'team' : `user_${session.user?.id || 0}`,
+    activeTab: section,
+    dataVersion: liveDataVersion,
+    updatedData: data
+      ? {
+          activeStudents: data.stats.activeStudents,
+          todayAbsences: data.stats.todayAbsences,
+          todayPointsAwarded: data.stats.todayPointsAwarded,
+          openSupport: data.stats.openSupport,
+        }
+      : null,
+    onRemoteTab: useCallback((remoteTab: string) => {
+      if (VALID_ADMIN_SECTIONS.has(remoteTab as AdminSection)) {
+        setSection(remoteTab as AdminSection);
+        setMobileMenuOpen(false);
+      }
+    }, []),
+    onRemoteDataUpdate: useCallback(() => {
+      void loadOverview(true);
+    }, [loadOverview]),
+  });
 
   useEffect(() => {
     let hydrated: AdminOverviewData | null = null;
@@ -952,6 +1006,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إنشاء الحلقة.');
+    }
+  };
+
+  const handleDeleteGroup = async (groupId: number, groupName: string) => {
+    setDeletingGroupId(groupId);
+    try {
+      await apiRequest(`/api/admin/groups/${groupId}`, { method: 'DELETE' });
+      setConfirmDeleteGroupId(null);
+      showSuccess(`تم حذف حلقة «${groupName}» بنجاح.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر حذف الحلقة.');
+    } finally {
+      setDeletingGroupId(null);
     }
   };
 
@@ -1892,6 +1960,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           <div className="flex max-w-full flex-wrap items-center justify-end gap-2 sm:gap-2.5">
             <TopBarClock className="hidden xl:inline-flex" />
+            <LiveCastControl
+              enabled={liveCast.enabled}
+              role={liveCast.role}
+              status={liveCast.status}
+              transport={liveCast.transport}
+              pusherConfigured={liveCast.pusherConfigured}
+              lastSyncAt={liveCast.lastSyncAt}
+              errorMsg={liveCast.errorMsg}
+              onToggleEnabled={liveCast.toggleEnabled}
+              onSelectRole={liveCast.setRole}
+            />
             <button
               type="button"
               onClick={() => setShowTourVideo(true)}
@@ -5049,6 +5128,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </form>
                   )}
 
+                  <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-base font-bold text-slate-900">
+                        الحلقات المعتمدة في المنصة ({data.groups.length})
+                      </h2>
+                      <span className="text-xs text-slate-500">
+                        يتم تحديد وإضافة الحلقات من قِبل الشيخ وفريق العمل فقط
+                      </span>
+                    </div>
+                    {data.groups.length === 0 ? (
+                      <div className="rounded-xl bg-[#F8FAFC] p-5 text-center text-sm text-slate-500">
+                        لا توجد حلقات مضافة حالياً. استخدم نموذج «إنشاء حلقة قرآنية جديدة» أعلاه لإضافة الحلقات المطلوبة.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+                        {data.groups.map((g) => (
+                          <div
+                            key={g.id}
+                            className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-[#F8FAFC] p-4"
+                          >
+                            <div className="space-y-1">
+                              <div className="font-extrabold text-slate-900 text-sm">{g.name}</div>
+                              <div className="text-xs text-slate-600">
+                                المعلم: {g.teacher_name || 'غير محدد'}
+                              </div>
+                              <div className="text-xs text-slate-500">
+                                الأيام: {g.schedule_days} · الطلاب: {g.student_count}
+                              </div>
+                            </div>
+                            {!isTeacher && (
+                              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200/70">
+                                {confirmDeleteGroupId === g.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={deletingGroupId === g.id}
+                                      onClick={() => void handleDeleteGroup(g.id, g.name)}
+                                      className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      {deletingGroupId === g.id ? 'جاري الحذف...' : 'تأكيد الحذف'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingGroupId === g.id}
+                                      onClick={() => setConfirmDeleteGroupId(null)}
+                                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteGroupId(g.id)}
+                                    className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                  >
+                                    حذف الحلقة
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                     {/* Record Memorization */}
                     <form onSubmit={handleRecordMemorization} className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
@@ -5175,17 +5321,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {section === 'reports' && !isTeacher && (
                 <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
                   <h2 className="text-base font-bold text-slate-900">تقارير الأداء والحلقات</h2>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    {data.groups.map((g) => (
-                      <div key={g.id} className="rounded-xl border border-slate-200 p-4">
-                        <div className="font-bold text-slate-900">{g.name}</div>
-                        <div className="mt-1 text-xs text-slate-500">المعلم: {g.teacher_name || 'غير معين'}</div>
-                        <div className="mt-2 font-mono-num text-sm font-bold text-emerald-800">
-                          {g.student_count} طالب · {g.schedule_days}
+                  {data.groups.length === 0 ? (
+                    <div className="rounded-xl bg-[#F8FAFC] p-5 text-center text-sm text-slate-500">
+                      لا توجد حلقات مضافة حالياً.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      {data.groups.map((g) => (
+                        <div key={g.id} className="rounded-xl border border-slate-200 p-4">
+                          <div className="font-bold text-slate-900">{g.name}</div>
+                          <div className="mt-1 text-xs text-slate-500">المعلم: {g.teacher_name || 'غير معين'}</div>
+                          <div className="mt-2 font-mono-num text-sm font-bold text-emerald-800">
+                            {g.student_count} طالب · {g.schedule_days}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

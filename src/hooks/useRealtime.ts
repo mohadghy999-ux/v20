@@ -61,6 +61,9 @@ export function useRealtime(
       ws.onmessage = (evt) => {
         try {
           const parsed = JSON.parse(evt.data) as RealtimeEvent;
+          if (parsed.type === 'live-sync:update' && parsed.payload) {
+            window.dispatchEvent(new CustomEvent('dar:live-sync-ws', { detail: parsed.payload }));
+          }
           callbackRef.current(parsed);
         } catch {
           // Ignore invalid JSON

@@ -38,6 +38,12 @@ import {
 } from './wirdScoring.ts';
 import { broadcastCommunityEvent, broadcastSupportEvent } from './realtime.ts';
 import {
+  authorizeLiveSyncChannel,
+  getLatestLiveSyncState,
+  getLiveSyncClientConfig,
+  triggerLiveSyncEvent,
+} from './liveSync.ts';
+import {
   TourAudioError,
   askQuranAssistant,
   askQuranAssistantStream,
@@ -3928,6 +3934,44 @@ export function registerRoutes(app: Express): void {
     })
   );
 
+  app.delete(
+    '/api/admin/groups/:id',
+    authenticate,
+    requireRoles('team', 'sheikh'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const groupId = Number(req.params.id);
+      if (!Number.isFinite(groupId) || groupId <= 0) {
+        res.status(400).json({ error: 'معرف الحلقة غير صالح.' });
+        return;
+      }
+      const existing = await db.get<{ id: number; name: string }>(
+        'SELECT id, name FROM groups WHERE id = ?',
+        groupId
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'الحلقة غير موجودة.' });
+        return;
+      }
+
+      await db.run('UPDATE users SET group_id = NULL WHERE group_id = ?', groupId);
+      await db.run('UPDATE memorization_records SET group_id = NULL WHERE group_id = ?', groupId);
+      await db.run('DELETE FROM groups WHERE id = ?', groupId);
+
+      await logAudit({
+        actorType: req.auth!.role,
+        actorId: req.auth!.userId || req.auth!.teamSessionId,
+        actorLabel: req.auth!.label,
+        action: 'group_deleted',
+        targetType: 'group',
+        targetId: groupId,
+        details: existing.name,
+      });
+
+      invalidatePlatformFlagsCache();
+      res.json({ deleted: true, id: groupId });
+    })
+  );
+
   app.post(
     '/api/admin/memorization',
     authenticate,
@@ -7600,6 +7644,49 @@ export function registerRoutes(app: Express): void {
         ok: true,
         ...(await getTelegramStatusPayload({ originUrl: getRequestOriginUrl(req), checkConnection: false })),
       });
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // LIVE CAST MODE (REAL-TIME CROSS-DEVICE SYNC VIA PUSHER)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/live-sync/config',
+    authenticate,
+    ah((req: AuthenticatedRequest, res) => {
+      res.json(getLiveSyncClientConfig(req.auth!));
+    })
+  );
+
+  app.post(
+    '/api/live-sync/auth',
+    authenticate,
+    ah((req: AuthenticatedRequest, res) => {
+      const socketId = req.body?.socket_id;
+      const channelName = req.body?.channel_name;
+      const authRes = authorizeLiveSyncChannel(req.auth!, socketId, channelName);
+      if (!authRes.ok) {
+        res.status(authRes.status).json({ error: authRes.error });
+        return;
+      }
+      res.json(authRes.authResponse);
+    })
+  );
+
+  app.get(
+    '/api/live-sync/state',
+    authenticate,
+    ah((req: AuthenticatedRequest, res) => {
+      res.json({ state: getLatestLiveSyncState(req.auth!) });
+    })
+  );
+
+  app.post(
+    '/api/live-sync',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const result = await triggerLiveSyncEvent(req.auth!, req.body);
+      res.json(result);
     })
   );
 }

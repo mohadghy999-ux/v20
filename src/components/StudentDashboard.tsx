@@ -50,6 +50,8 @@ import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './Prev
 import { TopBarClock } from './TopBarClock';
 import { SalawatBanner } from './SalawatBanner';
 import { ChangePasswordCard } from './ChangePasswordCard';
+import { useLiveCast } from '../hooks/useLiveCast';
+import { LiveCastControl } from './LiveCastControl';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -96,6 +98,19 @@ type StudentTab =
   | 'ai'
   | 'notifications'
   | 'profile';
+
+const VALID_STUDENT_TABS = new Set<StudentTab>([
+  'overview',
+  'leaderboard',
+  'community',
+  'memorization',
+  'points',
+  'rewards',
+  'support',
+  'ai',
+  'notifications',
+  'profile',
+]);
 
 interface StudentDashboardPayload {
   student: {
@@ -270,6 +285,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const [showPreviousChallengePage, setShowPreviousChallengePage] = useState(false);
   const dashboardInFlightRef = useRef<Promise<void> | null>(null);
   const pillsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [liveDataVersion, setLiveDataVersion] = useState(0);
 
   const scrollTopPills = (direction: 'right' | 'left') => {
     const el = pillsScrollRef.current;
@@ -289,6 +305,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       try {
         const payload = await apiRequest<StudentDashboardPayload>('/api/student/dashboard');
         setData(payload);
+        setLiveDataVersion((v) => v + 1);
         try {
           const serialized = JSON.stringify(payload);
           if (serialized.length <= 450_000) {
@@ -315,6 +332,30 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     dashboardInFlightRef.current = promise;
     return promise;
   }, [activeStudentCacheKey]);
+
+  const liveCast = useLiveCast({
+    accountKey: session.impersonation?.studentId
+      ? `team_imp_${session.impersonation.studentId}`
+      : `user_${session.user?.id || 0}`,
+    activeTab,
+    dataVersion: liveDataVersion,
+    updatedData: data
+      ? {
+          totalPoints: data.points?.balance ?? 0,
+          leaderboardPoints: data.points?.leaderboardBalance ?? 0,
+          wirdsCount: data.wirds?.length ?? 0,
+        }
+      : null,
+    onRemoteTab: useCallback((remoteTab: string) => {
+      if (VALID_STUDENT_TABS.has(remoteTab as StudentTab)) {
+        setActiveTab(remoteTab as StudentTab);
+        setMobileMenuOpen(false);
+      }
+    }, []),
+    onRemoteDataUpdate: useCallback(() => {
+      void loadDashboard();
+    }, [loadDashboard]),
+  });
 
   // Clear isolated student data immediately when active user changes, hydrate cached user-scoped frame if present!
   useEffect(() => {
@@ -558,6 +599,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
           </div>
           <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+            <LiveCastControl
+              compact
+              enabled={liveCast.enabled}
+              role={liveCast.role}
+              status={liveCast.status}
+              transport={liveCast.transport}
+              pusherConfigured={liveCast.pusherConfigured}
+              lastSyncAt={liveCast.lastSyncAt}
+              errorMsg={liveCast.errorMsg}
+              onToggleEnabled={liveCast.toggleEnabled}
+              onSelectRole={liveCast.setRole}
+            />
             <button
               type="button"
               onClick={() => setShowTourVideo(true)}
@@ -746,8 +799,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
         {/* Center Main Workspace */}
         <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-5">
-          {/* Desktop Slim Top Bar with Clock, Weekday & Date */}
-          <div className="hidden lg:flex items-center justify-between gap-4 rounded-2xl border border-slate-100 bg-white/85 px-4 py-2.5 shadow-[0_4px_18px_-8px_rgba(15,23,42,0.06)]">
+          {/* Desktop Slim Top Bar with Clock, Live Cast & Date */}
+          <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white/85 px-4 py-2.5 shadow-[0_4px_18px_-8px_rgba(15,23,42,0.06)]">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
               <span>أهلاً بك،</span>
               <span className="font-extrabold text-slate-900">{data?.student?.full_name || session.label}</span>
@@ -755,7 +808,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <span className="text-[11px] font-semibold text-slate-500">· {data.student.group_name}</span>
               )}
             </div>
-            <TopBarClock />
+            <div className="flex items-center gap-2.5">
+              <LiveCastControl
+                enabled={liveCast.enabled}
+                role={liveCast.role}
+                status={liveCast.status}
+                transport={liveCast.transport}
+                pusherConfigured={liveCast.pusherConfigured}
+                lastSyncAt={liveCast.lastSyncAt}
+                errorMsg={liveCast.errorMsg}
+                onToggleEnabled={liveCast.toggleEnabled}
+                onSelectRole={liveCast.setRole}
+              />
+              <TopBarClock />
+            </div>
           </div>
 
           {/* Rotating Salawat Reminder on Every Platform Open */}
@@ -928,7 +994,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-2.5">
                                   <h1 className="text-base sm:text-lg font-extrabold text-slate-900">
-                                    {data.student.group_name || 'حلقة التحفيظ اليومية'}
+                                    {data.student.group_name || 'متابعة الحفظ والتسميع'}
                                   </h1>
                                   <span className="text-slate-300">|</span>
                                   <div className="inline-flex items-center gap-2">

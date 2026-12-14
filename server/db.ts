@@ -889,6 +889,12 @@ const SQLITE_SCHEMA_SQL = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_student_ai_chat_student ON student_ai_chat_logs(student_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS schema_migrations (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `;
 
 const POSTGRES_SCHEMA_SQL = `
@@ -1397,7 +1403,7 @@ const POSTGRES_SCHEMA_SQL = `
   );
 `;
 
-const CURRENT_PG_SCHEMA_VERSION = '2026-12-12-v20-2';
+const CURRENT_PG_SCHEMA_VERSION = '2026-12-14-v20-3';
 
 async function readPgSchemaFastState(queryable: pg.Pool | pg.PoolClient): Promise<{
   version: string | null;
@@ -1664,12 +1670,13 @@ export async function initDatabase(): Promise<void> {
         now
       );
 
-      const groupRow = await pgClient.get<{ c: number }>('SELECT COUNT(*) as c FROM groups');
-      if ((groupRow?.c ?? 0) === 0) {
-        const insertSql = `INSERT INTO groups (name, schedule_days, description, daily_target_pages, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING`;
-        await pgClient.run(insertSql, 'حلقة الفجر المباركة', 'السبت,الإثنين,الأربعاء', 'حلقة لحفظ القرآن الكريم مع مراجعة يومية وتصحيح التلاوة', 2, now);
-        await pgClient.run(insertSql, 'حلقة النور للإتقان', 'الأحد,الثلاثاء,الخميس', 'حلقة متقدمة لختم القرآن الكريم وإتقان أحكام التجويد', 3, now);
-        await pgClient.run(insertSql, 'حلقة البراعم التأسيسية', 'السبت,الأحد,الثلاثاء,الخميس', 'حلقة تأسيسية للحفظ من جزء عمّ وتبارك', 1, now);
+      const existingPgMigration = await pgClient.get<{ version: string }>(
+        'SELECT version FROM schema_migrations WHERE id = 1'
+      );
+      if (existingPgMigration?.version !== CURRENT_PG_SCHEMA_VERSION) {
+        await pgClient.run('UPDATE users SET group_id = NULL WHERE group_id IS NOT NULL');
+        await pgClient.run('UPDATE memorization_records SET group_id = NULL WHERE group_id IS NOT NULL');
+        await pgClient.run('DELETE FROM groups');
       }
 
       // Backfill legacy orphan rewards/winners into an initial reward_challenges row
@@ -2058,13 +2065,21 @@ export async function initDatabase(): Promise<void> {
     }
   }
 
-  // Seed default groups if empty
-  const groupRow = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM groups');
-  if ((groupRow?.c ?? 0) === 0) {
-    const insertSql = `INSERT INTO groups (name, schedule_days, description, daily_target_pages, created_at) VALUES (?, ?, ?, ?, ?)`;
-    await db.run(insertSql, 'حلقة الفجر المباركة', 'السبت,الإثنين,الأربعاء', 'حلقة لحفظ القرآن الكريم مع مراجعة يومية وتصحيح التلاوة', 2, now);
-    await db.run(insertSql, 'حلقة النور للإتقان', 'الأحد,الثلاثاء,الخميس', 'حلقة متقدمة لختم القرآن الكريم وإتقان أحكام التجويد', 3, now);
-    await db.run(insertSql, 'حلقة البراعم التأسيسية', 'السبت,الأحد,الثلاثاء,الخميس', 'حلقة تأسيسية للحفظ من جزء عمّ وتبارك', 1, now);
+  // One-time cleanup: clear pre-seeded groups so Sheikh & Team define all groups themselves
+  const sqliteMigration = await db.get<{ version: string }>(
+    'SELECT version FROM schema_migrations WHERE id = 1'
+  );
+  if (sqliteMigration?.version !== CURRENT_PG_SCHEMA_VERSION) {
+    await db.run('UPDATE users SET group_id = NULL WHERE group_id IS NOT NULL');
+    await db.run('UPDATE memorization_records SET group_id = NULL WHERE group_id IS NOT NULL');
+    await db.run('DELETE FROM groups');
+    await db.run(
+      `INSERT INTO schema_migrations (id, version, updated_at)
+       VALUES (1, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
+      CURRENT_PG_SCHEMA_VERSION,
+      now
+    );
   }
 
   // Backfill legacy orphan rewards/winners into an initial reward_challenges row

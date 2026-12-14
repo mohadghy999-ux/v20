@@ -166,3 +166,28 @@ export function broadcastCommunityEvent(eventType: string, payload: unknown): vo
     c.ws.send(data);
   }
 }
+
+export function broadcastLiveSyncToAccount(accountKey: string, payload: unknown): void {
+  const data = JSON.stringify({ type: 'live-sync:update', payload });
+  for (const c of clients) {
+    if (c.ws.readyState !== WebSocket.OPEN) continue;
+    if (accountKey === 'team') {
+      if (c.kind === 'team') {
+        c.ws.send(data);
+      }
+      continue;
+    }
+    if (accountKey.startsWith('team_imp_')) {
+      if (c.kind === 'team') {
+        c.ws.send(data);
+      }
+      continue;
+    }
+    if (accountKey.startsWith('user_')) {
+      const targetUserId = Number(accountKey.slice(5));
+      if (c.kind === 'user' && Number.isFinite(targetUserId) && c.userId === targetUserId) {
+        c.ws.send(data);
+      }
+    }
+  }
+}
