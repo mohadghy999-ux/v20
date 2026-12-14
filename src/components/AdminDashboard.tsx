@@ -1857,20 +1857,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ];
 
   return (
-    <div className="min-h-screen calm-ambient-bg text-slate-800 flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden calm-ambient-bg text-slate-800 flex flex-col">
       {/* Top Bar matching calm style */}
-      <header className="border-b border-slate-100 bg-white/90 backdrop-blur-sm sticky top-0 z-30">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
+      <header className="w-full max-w-full border-b border-slate-100 bg-white/90 backdrop-blur-sm sticky top-0 z-30">
+        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="rounded-xl border border-slate-200 p-2 text-slate-700 lg:hidden"
+              className="shrink-0 rounded-xl border border-slate-200 p-2 text-slate-700 lg:hidden"
               aria-label="القائمة"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="flex items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
               <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-emerald-200 bg-emerald-50 shadow-xs">
                 <img
                   src="/assets/aistudio/image_6d330e7c.png"
@@ -1879,26 +1879,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="h-full w-full object-cover object-top"
                 />
               </div>
-              <div>
-                <div className="text-base sm:text-lg font-extrabold text-slate-900 whitespace-nowrap">
+              <div className="min-w-0">
+                <div className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
                   {isTeam ? 'لوحة فريق التطوير' : isSheikh ? 'لوحة المشرف العام' : 'لوحة المعلم'}
                 </div>
-                <div className="text-[11px] text-slate-500 hidden sm:block">
+                <div className="text-[11px] text-slate-500 hidden sm:block truncate">
                   {data?.settings?.academy_name || 'منصة الشيخ عمارة السعدني رحمه الله'}
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-2 sm:gap-2.5">
             <TopBarClock className="hidden xl:inline-flex" />
             <button
               type="button"
               onClick={() => setShowTourVideo(true)}
-              className="el-btn-press inline-flex items-center gap-1.5 rounded-full bg-gradient-to-l from-[#00A8E8] to-[#0086BA] px-3.5 py-1.5 text-xs font-bold text-white shadow-[0_6px_14px_-4px_rgba(0,168,232,0.4)] hover:brightness-105 whitespace-nowrap shrink-0 cursor-pointer"
+              className="el-btn-press inline-flex max-w-full items-center gap-1.5 rounded-full bg-gradient-to-l from-[#00A8E8] to-[#0086BA] px-3.5 py-1.5 text-xs font-bold text-white shadow-[0_6px_14px_-4px_rgba(0,168,232,0.4)] hover:brightness-105 whitespace-nowrap shrink-0 cursor-pointer"
               title="فيديو شرح المنصة بالذكاء الاصطناعي"
             >
-              <Film className="h-3.5 w-3.5" />
+              <Film className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">فيديو شرح المنصة</span>
               <span className="sm:hidden">فيديو الشرح</span>
             </button>
@@ -1921,7 +1921,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 type="button"
                 disabled={maintenanceToggling}
                 onClick={() => handleTogglePlatformLock(!Boolean(data.settings.maintenance_mode))}
-                className={`el-btn-press inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                className={`el-btn-press inline-flex max-w-full items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
                   data.settings.maintenance_mode
                     ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
                     : 'bg-rose-600 text-white hover:bg-rose-700 shadow-xs'
@@ -1929,13 +1929,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               >
                 {data.settings.maintenance_mode ? (
                   <>
-                    <LockOpen className="h-3.5 w-3.5" />
+                    <LockOpen className="h-3.5 w-3.5 shrink-0" />
                     <span className="hidden sm:inline">إلغاء القفل وفتح المنصة</span>
                     <span className="sm:hidden">فتح المنصة</span>
                   </>
                 ) : (
                   <>
-                    <Lock className="h-3.5 w-3.5" />
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
                     <span className="hidden sm:inline">قفل المنصة للتحديثات</span>
                     <span className="sm:hidden">قفل المنصة</span>
                   </>
@@ -1953,10 +1953,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={() => setShowSwitcher(true)}
-              className="el-btn-press inline-flex items-center gap-1.5 rounded-full bg-violet-50 border border-violet-200 px-3.5 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100 whitespace-nowrap shrink-0 cursor-pointer"
+              className="el-btn-press inline-flex max-w-full items-center gap-1.5 rounded-full bg-violet-50 border border-violet-200 px-3.5 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100 whitespace-nowrap shrink-0 cursor-pointer"
               title="تبديل الحساب أو إضافة حساب على نفس الجهاز"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
               <span>تبديل الحساب ({deviceAccounts.length})</span>
             </button>
             <button
@@ -1964,7 +1964,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onClick={onLogout}
               className="el-btn-press inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3.5 py-1.5 text-xs font-bold text-[#EF233C] hover:bg-rose-100 cursor-pointer"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
               خروج
             </button>
           </div>
@@ -1974,7 +1974,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-[1440px] flex-1 gap-6 px-4 py-6 sm:px-6">
+      <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 gap-6 px-4 py-6 sm:px-6">
         {/* Sidebar */}
         <aside
           className={`${
@@ -2635,7 +2635,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {data.students.length === 0 ? (
                       <p className="text-sm text-slate-500">لا يوجد طلاب مسجلون حتى الآن.</p>
                     ) : (
-                      <div className="overflow-x-auto">
+                      <div className="overflow-x-auto w-full max-w-full">
                         <table className="w-full text-right text-sm">
                           <thead className="border-b border-slate-200 text-xs text-slate-500">
                             <tr>
@@ -2922,7 +2922,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {data.teachers.length === 0 ? (
                       <p className="text-sm text-slate-500">لا يوجد معلمون مسجلون بعد.</p>
                     ) : (
-                      <div className="overflow-x-auto">
+                      <div className="overflow-x-auto w-full max-w-full">
                         <table className="w-full text-right text-sm">
                           <thead className="border-b border-slate-200 text-xs text-slate-500">
                             <tr>
@@ -4030,7 +4030,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="flex max-w-full flex-wrap items-center gap-2.5">
                         {canManageRewards && !isDraftWorkspaceOpen && (
                           <button
                             type="button"
@@ -4043,18 +4043,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   `تحدي الجوائز رقم ${(previousChallengesList.length || 0) + unpublishedEndedList.length + (activeCh?.status === 'active' ? 2 : 1)}`,
                               }));
                             }}
-                            className="el-btn-press inline-flex items-center gap-2 rounded-2xl bg-gradient-to-l from-[#00A8E8] to-[#0086BA] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_10px_22px_-8px_rgba(0,168,232,0.55)] hover:brightness-105 cursor-pointer whitespace-nowrap shrink-0"
+                            className="el-btn-press inline-flex max-w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-l from-[#00A8E8] to-[#0086BA] px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_10px_22px_-8px_rgba(0,168,232,0.55)] hover:brightness-105 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center shrink-0"
                           >
-                            <Plus className="h-4 w-4" />
+                            <Plus className="h-4 w-4 shrink-0" />
                             <span>إضافة تحدي جديد</span>
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => setShowPreviousChallengePage(true)}
-                          className="el-btn-press inline-flex items-center gap-2 rounded-2xl bg-gradient-to-l from-[#1E40AF] to-[#2563EB] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:brightness-110 cursor-pointer whitespace-nowrap shrink-0"
+                          className="el-btn-press inline-flex max-w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-l from-[#1E40AF] to-[#2563EB] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:brightness-110 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center shrink-0"
                         >
-                          <Trophy className="h-4 w-4 text-amber-300" />
+                          <Trophy className="h-4 w-4 text-amber-300 shrink-0" />
                           <span>إظهار الفائزين في التحدي السابق</span>
                         </button>
                       </div>
@@ -4100,14 +4100,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   )}
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-2">
+                                <div className="flex max-w-full flex-wrap items-center gap-2">
                                   <button
                                     type="button"
                                     disabled={publishingWinnersChallengeId === uch.id}
                                     onClick={() => void handlePublishChallengeWinners(uch.id)}
-                                    className="el-btn-press inline-flex items-center gap-2 rounded-xl bg-gradient-to-l from-emerald-600 to-teal-600 px-4 py-2 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                    className="el-btn-press inline-flex max-w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-emerald-600 to-teal-600 px-4 py-2 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                                   >
-                                    <Megaphone className="h-4 w-4" />
+                                    <Megaphone className="h-4 w-4 shrink-0" />
                                     <span>
                                       {publishingWinnersChallengeId === uch.id
                                         ? 'جاري نشر الفائزين...'
@@ -4260,7 +4260,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                           {newChallengeForm.mode === 'datetime' ? (
                             <div className="flex flex-wrap items-end gap-3">
-                              <div className="flex-1 min-w-[220px]">
+                              <div className="flex-1 min-w-0 w-full sm:min-w-[220px] max-w-full">
                                 <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ ووقت انتهاء التحدي</label>
                                 <input
                                   type="datetime-local"
@@ -4276,7 +4276,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="submit"
                                 disabled={savingChallengeDraft}
-                                className="el-btn-press rounded-xl bg-slate-900 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                className="el-btn-press max-w-full rounded-xl bg-slate-900 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                               >
                                 {savingChallengeDraft ? 'جاري الحفظ...' : draftCh ? 'تحديث بيانات المسودة' : 'بدء المسودة والانتقال لإضافة الهدايا'}
                               </button>
@@ -4312,7 +4312,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="submit"
                                 disabled={savingChallengeDraft}
-                                className="el-btn-press rounded-xl bg-slate-900 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                className="el-btn-press max-w-full rounded-xl bg-slate-900 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                               >
                                 {savingChallengeDraft ? 'جاري الحفظ...' : draftCh ? 'تحديث بيانات المسودة' : 'بدء المسودة والانتقال لإضافة الهدايا'}
                               </button>
@@ -4412,15 +4412,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
 
                         {canManageRewards && (
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex max-w-full flex-wrap items-center gap-2">
                             {activeCh && isChallengeExpired && !activeCh.winners_published && (
                               <button
                                 type="button"
                                 disabled={publishingWinnersChallengeId === activeCh.id}
                                 onClick={() => void handlePublishChallengeWinners(activeCh.id)}
-                                className="el-btn-press inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-l from-amber-500 to-orange-500 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                className="el-btn-press inline-flex max-w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-l from-amber-500 to-orange-500 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                               >
-                                <Megaphone className="h-4 w-4" />
+                                <Megaphone className="h-4 w-4 shrink-0" />
                                 {publishingWinnersChallengeId === activeCh.id
                                   ? 'جاري النشر...'
                                   : 'نشر الفائزين للطلاب'}
@@ -4430,9 +4430,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               type="button"
                               disabled={drawingRewardId === 'all'}
                               onClick={() => void handleRunRandomDraw(undefined, isChallengeExpired)}
-                              className="el-btn-press inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-l from-emerald-600 to-teal-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                              className="el-btn-press inline-flex max-w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-l from-emerald-600 to-teal-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:brightness-105 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                             >
-                              <Dices className="h-4 w-4" />
+                              <Dices className="h-4 w-4 shrink-0" />
                               {drawingRewardId === 'all'
                                 ? 'جاري السحب...'
                                 : isChallengeExpired
@@ -4939,7 +4939,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {(data.absenceLedger || []).length === 0 ? (
                         <p className="text-sm text-slate-500">لا توجد خصومات غياب مسجلة بعد.</p>
                       ) : (
-                        <div className="overflow-x-auto">
+                        <div className="overflow-x-auto w-full max-w-full">
                           <table className="w-full text-right text-xs">
                             <thead className="border-b border-slate-200 text-slate-500">
                               <tr>
@@ -5193,7 +5193,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {section === 'audit' && !isTeacher && (
                 <div className="rounded-xl border border-slate-200 bg-white p-6">
                   <h2 className="text-base font-bold text-slate-900 mb-4">سجل التدقيق الأمني والإداري</h2>
-                  <div className="overflow-x-auto">
+                  <div className="overflow-x-auto w-full max-w-full">
                     <table className="w-full text-right text-xs">
                       <thead className="border-b border-slate-200 text-slate-500">
                         <tr>
@@ -6008,7 +6008,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 type="button"
                                 disabled={!sessionPreview || savingWirdSession}
                                 onClick={handleSaveWirdSession}
-                                className="rounded-xl bg-emerald-700 px-5 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                className="max-w-full rounded-xl bg-emerald-700 px-5 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                               >
                                 {savingWirdSession ? 'جاري الحفظ...' : 'حفظ التسميع واحتساب النقاط'}
                               </button>

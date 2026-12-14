@@ -759,18 +759,18 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                 placeholder="-5257221189"
                 value={telegramGroupChatId}
                 onChange={(e) => setTelegramGroupChatId(e.target.value)}
-                className="flex-1 rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-xs font-mono-num focus:border-[#229ED9] focus:outline-none"
+                className="flex-1 min-w-0 max-w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2.5 text-xs font-mono-num focus:border-[#229ED9] focus:outline-none"
               />
               <button
                 type="button"
                 disabled={actionLoading === 'test_group' || !hasTelegramToken || !effectiveGroupChatId}
                 onClick={handleTestGroupSend}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className="inline-flex max-w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
               >
                 {actionLoading === 'test_group' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                 ) : (
-                  <Send className="h-3.5 w-3.5" />
+                  <Send className="h-3.5 w-3.5 shrink-0" />
                 )}
                 اختبار الإرسال للجروب
               </button>
@@ -787,18 +787,18 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                   placeholder="https://t.me/+... (أو اضغط جلب تلقائياً بعد إضافة البوت مشرفاً)"
                   value={telegramGroupInviteLink}
                   onChange={(e) => setTelegramGroupInviteLink(e.target.value)}
-                  className="flex-1 rounded-xl border border-sky-200 bg-white px-3.5 py-2 text-xs font-mono-num focus:border-[#229ED9] focus:outline-none"
+                  className="flex-1 min-w-0 max-w-full rounded-xl border border-sky-200 bg-white px-3.5 py-2 text-xs font-mono-num focus:border-[#229ED9] focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={actionLoading === 'fetch_group_invite' || !hasTelegramToken || !effectiveGroupChatId}
                   onClick={handleFetchGroupInviteLink}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-extrabold text-[#0077A8] hover:bg-sky-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  className="inline-flex max-w-full items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-extrabold text-[#0077A8] hover:bg-sky-100 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                 >
                   {actionLoading === 'fetch_group_invite' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                   ) : (
-                    <Link2 className="h-3.5 w-3.5" />
+                    <Link2 className="h-3.5 w-3.5 shrink-0" />
                   )}
                   جلب رابط الجروب تلقائياً
                 </button>
@@ -1157,12 +1157,12 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
               type="button"
               disabled={actionLoading === 'cron_tick'}
               onClick={handleRunScheduledCronNow}
-              className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-sky-200 bg-[#F0F9FF] py-3 px-4 text-xs font-extrabold text-[#0077A8] hover:bg-[#E1F4FD] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              className="inline-flex max-w-full items-center justify-center gap-1.5 rounded-2xl border border-sky-200 bg-[#F0F9FF] py-3 px-4 text-xs font-extrabold text-[#0077A8] hover:bg-[#E1F4FD] disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
             >
               {actionLoading === 'cron_tick' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
               ) : (
-                <Clock className="h-4 w-4" />
+                <Clock className="h-4 w-4 shrink-0" />
               )}
               فحص وتنفيذ الجدولة الآن
             </button>

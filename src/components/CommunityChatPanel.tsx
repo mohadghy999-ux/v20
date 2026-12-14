@@ -118,19 +118,19 @@ export const CommunityChatPanel: React.FC<CommunityChatPanelProps> = ({
   const isModerator = currentRole === 'sheikh' || currentRole === 'team';
 
   return (
-    <div className="rounded-3xl bg-white shadow-[0_8px_30px_-10px_rgba(15,23,42,0.06)] border border-slate-100/80 overflow-hidden flex flex-col h-[72vh] min-h-[480px]">
+    <div className="w-full max-w-full rounded-3xl bg-white shadow-[0_8px_30px_-10px_rgba(15,23,42,0.06)] border border-slate-100/80 overflow-hidden flex flex-col h-[72vh] min-h-[480px]">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 bg-white">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#E1F4FD] text-[#00A8E8]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 sm:px-5 py-4 bg-white">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E1F4FD] text-[#00A8E8]">
             <Users className="h-5 w-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <h2 className="text-base font-extrabold text-slate-900">جروب المنصة العام</h2>
             <p className="text-xs text-slate-500">مساحة تواصل تجمع الشيخ والمعلمين وجميع طلاب المنصة</p>
           </div>
         </div>
-        <span className="rounded-full bg-[#F8FAFC] px-3 py-1 text-xs font-bold text-slate-600">
+        <span className="rounded-full bg-[#F8FAFC] px-3 py-1 text-xs font-bold text-slate-600 shrink-0">
           {messages.length} رسالة
         </span>
       </div>
@@ -236,7 +236,7 @@ export const CommunityChatPanel: React.FC<CommunityChatPanelProps> = ({
             </button>
           </div>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
           <input
             ref={fileInputRef}
             type="file"
@@ -247,7 +247,7 @@ export const CommunityChatPanel: React.FC<CommunityChatPanelProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-2.5 text-slate-500 hover:text-[#00A8E8] cursor-pointer"
+            className="shrink-0 rounded-xl border border-slate-200 bg-[#F8FAFC] p-2.5 text-slate-500 hover:text-[#00A8E8] cursor-pointer"
             title="إرفاق صورة"
           >
             <ImageIcon className="h-4 w-4" />
@@ -257,7 +257,7 @@ export const CommunityChatPanel: React.FC<CommunityChatPanelProps> = ({
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="اكتب رسالتك في جروب المنصة..."
-            className="flex-1 rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+            className="flex-1 min-w-0 max-w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
           />
           <button
             type="submit"

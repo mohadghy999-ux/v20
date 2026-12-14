@@ -617,10 +617,10 @@ export default function App() {
 
   if (isPrivacyPolicyRoute) {
     return (
-      <>
+      <div className="min-h-screen w-full max-w-full overflow-x-hidden">
         <Suspense
           fallback={
-            <div className="min-h-screen calm-ambient-bg flex items-center justify-center px-4 text-sm text-slate-600" dir="rtl">
+            <div className="min-h-screen w-full max-w-full overflow-x-hidden calm-ambient-bg flex items-center justify-center px-4 text-sm text-slate-600" dir="rtl">
               <span>جاري تحميل سياسة الخصوصية...</span>
             </div>
           }
@@ -632,13 +632,13 @@ export default function App() {
           />
         </Suspense>
         <OfflineBanner />
-      </>
+      </div>
     );
   }
 
   if (!bootstrap || !sessionVerified) {
     return (
-      <div className="min-h-screen calm-ambient-bg flex items-center justify-center px-4 text-sm text-slate-700" dir="rtl">
+      <div className="min-h-screen w-full max-w-full overflow-x-hidden calm-ambient-bg flex items-center justify-center px-4 text-sm text-slate-700" dir="rtl">
         {bootstrapError && !bootstrap ? (
           <div className="max-w-md w-full rounded-[28px] border border-rose-200 bg-white p-6 text-center shadow-sm space-y-3 animate-fade-slide-up">
             <p className="font-bold text-rose-700">تعذر تحميل بيانات المنصة</p>
@@ -672,10 +672,10 @@ export default function App() {
   const isLockedForCurrentUser = Boolean(bootstrap.maintenanceMode) && session?.role !== 'team';
 
   return (
-    <>
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden">
       <Suspense
         fallback={
-          <div className="min-h-screen flex items-center justify-center bg-[#F7F8F6] px-4 text-sm text-slate-600" dir="rtl">
+          <div className="min-h-screen w-full max-w-full overflow-x-hidden flex items-center justify-center bg-[#F7F8F6] px-4 text-sm text-slate-600" dir="rtl">
             <span>جاري تحميل الواجهة...</span>
           </div>
         }
@@ -735,6 +735,6 @@ export default function App() {
         )}
       </Suspense>
       <OfflineBanner />
-    </>
+    </div>
   );
 }

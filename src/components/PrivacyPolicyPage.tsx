@@ -47,10 +47,10 @@ export const PrivacyPolicyPage: React.FC<PrivacyPolicyPageProps> = ({
   };
 
   return (
-    <div className="min-h-screen calm-ambient-bg text-slate-800 flex flex-col" dir="rtl">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden calm-ambient-bg text-slate-800 flex flex-col" dir="rtl">
       {/* Top Bar matching platform aesthetic */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/70 bg-white/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
+      <header className="w-full max-w-full sticky top-0 z-30 border-b border-slate-200/70 bg-white/85 backdrop-blur-md">
+        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
           <a
             href="/"
             onClick={(e) => {
@@ -87,9 +87,9 @@ export const PrivacyPolicyPage: React.FC<PrivacyPolicyPageProps> = ({
                 onNavigateHome();
               }
             }}
-            className="el-btn-press inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-l from-[#00A8E8] to-[#0086BA] px-3.5 py-2 text-xs font-bold text-white shadow-[0_6px_16px_-4px_rgba(0,168,232,0.42)] transition hover:brightness-105 whitespace-nowrap shrink-0"
+            className="el-btn-press inline-flex max-w-full items-center gap-1.5 rounded-xl bg-gradient-to-l from-[#00A8E8] to-[#0086BA] px-3.5 py-2 text-xs font-bold text-white shadow-[0_6px_16px_-4px_rgba(0,168,232,0.42)] transition hover:brightness-105 whitespace-normal sm:whitespace-nowrap shrink-0"
           >
-            <ArrowRight className="h-3.5 w-3.5" />
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             <span>{hasActiveSession ? 'العودة إلى لوحة المنصة' : 'العودة لتسجيل الدخول'}</span>
           </a>
         </div>

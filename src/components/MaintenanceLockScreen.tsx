@@ -63,7 +63,7 @@ export const MaintenanceLockScreen: React.FC<MaintenanceLockScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen calm-ambient-bg flex items-center justify-center px-4 py-10" dir="rtl">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden calm-ambient-bg flex items-center justify-center px-4 py-10" dir="rtl">
       <div className="w-full max-w-lg rounded-3xl border border-amber-200/80 bg-white/95 p-7 sm:p-9 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.12)] text-center space-y-5">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 border border-amber-200">
           <Wrench className="h-8 w-8" />

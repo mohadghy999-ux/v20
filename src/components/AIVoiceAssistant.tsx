@@ -1390,7 +1390,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       ];
 
   return (
-    <div className="rounded-3xl border border-slate-100 bg-white p-5 sm:p-6 shadow-[0_10px_34px_-12px_rgba(15,23,42,0.08)] space-y-4">
+    <div className="w-full max-w-full overflow-x-hidden rounded-3xl border border-slate-100 bg-white p-4 sm:p-6 shadow-[0_10px_34px_-12px_rgba(15,23,42,0.08)] space-y-4">
       {/* Hidden file inputs for image attach & native camera fallback */}
       <input
         ref={fileInputRef}
@@ -1437,7 +1437,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
           {messages.length > 1 && (
             <button
               type="button"
@@ -1848,7 +1848,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               disabled={sending || isDisabledForUser}
-              className="flex-1 min-w-[180px] rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none disabled:opacity-60"
+              className="flex-1 min-w-0 sm:min-w-[180px] max-w-full rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none disabled:opacity-60"
             />
             <button
               type="submit"

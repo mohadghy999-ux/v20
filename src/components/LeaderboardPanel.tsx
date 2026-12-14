@@ -213,9 +213,9 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
   }
 
   return (
-    <div className="animate-fade-slide-up space-y-5">
+    <div className="animate-fade-slide-up w-full max-w-full space-y-5">
       {/* Header & Summary Strip */}
-      <div className="el-card-hover rounded-[26px] border border-slate-100 border-r-4 border-r-[#00A8E8] bg-white p-5 sm:p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)]">
+      <div className="el-card-hover w-full max-w-full rounded-[26px] border border-slate-100 border-r-4 border-r-[#00A8E8] bg-white p-5 sm:p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             <div className="animate-float-slow flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 shrink-0 shadow-xs">
@@ -299,9 +299,9 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
       )}
 
       {/* Search, Filter Bar & Full Ranked Leaderboard Table */}
-      <div className="el-card-hover rounded-[26px] border border-slate-100 bg-white p-5 sm:p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)] space-y-4">
+      <div className="el-card-hover w-full max-w-full rounded-[26px] border border-slate-100 bg-white p-5 sm:p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)] space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="relative flex-1 max-w-md">
+          <div className="relative flex-1 min-w-0 max-w-full lg:max-w-md">
             <Search className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -312,13 +312,13 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             {/* Group filter */}
             <select
               value={groupFilter}
               onChange={(e) => setGroupFilter(e.target.value)}
               aria-label="تصفية حسب الحلقة"
-              className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-slate-700 focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+              className="max-w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-slate-700 focus:border-[#00A8E8] focus:bg-white focus:outline-none"
             >
               <option value="all">جميع الحلقات</option>
               <option value="none">بدون حلقة</option>
@@ -330,7 +330,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
             </select>
 
             {/* Khatem filter */}
-            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+            <div className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
               {[
                 { id: 'all' as const, label: 'الكل' },
                 { id: 'khatem' as const, label: 'خاتم' },
@@ -352,7 +352,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
             </div>
 
             {/* Active / All status filter */}
-            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+            <div className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setStatusFilter('all')}
@@ -417,7 +417,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto w-full max-w-full">
             <table className="w-full text-right text-sm">
               <thead className="border-b border-slate-200 text-xs font-bold text-slate-500">
                 <tr>

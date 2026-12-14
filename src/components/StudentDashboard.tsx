@@ -511,7 +511,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const totalPagesRead = data?.memorization.reduce((acc, m) => acc + (Number(m.pages_count) || 0), 0) ?? 0;
 
   return (
-    <div className="min-h-screen calm-ambient-bg text-slate-800 flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden calm-ambient-bg text-slate-800 flex flex-col">
       {/* Administrative Impersonation Banner */}
       {isImpersonated && session.impersonation && (
         <div className="bg-amber-900 text-amber-50 px-4 py-2.5">
@@ -537,42 +537,42 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       )}
 
       {/* Mobile Compact Header */}
-      <header className="border-b border-slate-100 bg-white/90 backdrop-blur-sm sticky top-0 z-30 lg:hidden">
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-2.5">
+      <header className="w-full max-w-full border-b border-slate-100 bg-white/90 backdrop-blur-sm sticky top-0 z-30 lg:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-4 py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="rounded-xl border border-slate-200 p-2 text-slate-700"
+              className="shrink-0 rounded-xl border border-slate-200 p-2 text-slate-700"
               aria-label="القائمة"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div>
-              <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">
                 {data?.academyName || 'منصة الشيخ عمارة السعدني رحمه الله'}
               </div>
               {data?.student && (
-                <div className="text-[11px] text-slate-500">{data.student.full_name}</div>
+                <div className="text-[11px] text-slate-500 truncate">{data.student.full_name}</div>
               )}
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setShowTourVideo(true)}
-              className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-2.5 py-1.5 text-[11px] font-bold text-white whitespace-nowrap"
+              className="inline-flex max-w-full items-center gap-1 rounded-xl bg-sky-600 px-2.5 py-1.5 text-[11px] font-bold text-white whitespace-nowrap"
             >
-              <Film className="h-3.5 w-3.5" />
+              <Film className="h-3.5 w-3.5 shrink-0" />
               فيديو الشرح
             </button>
             <a
               href={data?.telegram?.groupInviteUrl || 'https://t.me/+HDiZSQu9EAdkYTZk'}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white whitespace-nowrap"
+              className="inline-flex max-w-full items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white whitespace-nowrap"
             >
-              <Send className="h-3 w-3" />
+              <Send className="h-3 w-3 shrink-0" />
               جروب التليجرام
             </a>
             {!isImpersonated && (
@@ -581,7 +581,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 onClick={() => {
                   setShowSwitcher(true);
                 }}
-                className="rounded-xl bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-700 whitespace-nowrap"
+                className="max-w-full rounded-xl bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-700 whitespace-nowrap"
               >
                 تبديل الحساب ({deviceAccounts.length})
               </button>
@@ -589,9 +589,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-bold text-[#EF233C]"
+              className="inline-flex max-w-full items-center gap-1 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-bold text-[#EF233C]"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
               خروج
             </button>
           </div>
@@ -601,7 +601,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col lg:flex-row">
+      <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 flex-col lg:flex-row">
         {/* Right Calm White Sidebar */}
         <aside
           className={`${
@@ -1033,7 +1033,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => setActiveTab('memorization')}
-                              className="el-btn-press inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-l from-[#A63A79] to-[#8C2B63] px-6 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_8px_18px_-6px_rgba(166,58,121,0.55)] hover:brightness-105 cursor-pointer whitespace-nowrap shrink-0"
+                              className="el-btn-press inline-flex max-w-full items-center justify-center gap-2 rounded-full bg-gradient-to-l from-[#A63A79] to-[#8C2B63] px-6 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_8px_18px_-6px_rgba(166,58,121,0.55)] hover:brightness-105 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center shrink-0"
                             >
                               <span>عرض الماضي واللوح</span>
                               <ArrowLeft className="h-3.5 w-3.5" />
@@ -1106,7 +1106,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             <button
                               type="button"
                               onClick={() => setActiveTab('points')}
-                              className="el-btn-press inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-l from-[#A63A79] to-[#8C2B63] px-6 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_8px_18px_-6px_rgba(166,58,121,0.55)] hover:brightness-105 cursor-pointer whitespace-nowrap shrink-0"
+                              className="el-btn-press inline-flex max-w-full items-center justify-center gap-2 rounded-full bg-gradient-to-l from-[#A63A79] to-[#8C2B63] px-6 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-[0_8px_18px_-6px_rgba(166,58,121,0.55)] hover:brightness-105 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center shrink-0"
                             >
                               <span>متابعة النقاط</span>
                               <ArrowLeft className="h-3.5 w-3.5" />
@@ -1366,7 +1366,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     {data.points.transactions.length === 0 ? (
                       <p className="text-sm text-slate-500">لا توجد معاملات نقاط مسجلة حتى الآن.</p>
                     ) : (
-                      <div className="overflow-x-auto">
+                      <div className="overflow-x-auto w-full max-w-full">
                         <table className="w-full text-right text-sm">
                           <thead className="border-b border-slate-200 text-xs text-slate-500">
                             <tr>
@@ -1430,7 +1430,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     {data.attendance.length === 0 ? (
                       <p className="text-sm text-slate-500">لا توجد سجلات حضور حتى الآن.</p>
                     ) : (
-                      <div className="overflow-x-auto">
+                      <div className="overflow-x-auto w-full max-w-full">
                         <table className="w-full text-right text-sm">
                           <thead className="border-b border-slate-200 text-xs text-slate-500">
                             <tr>
@@ -1981,7 +1981,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <button
                         type="submit"
                         disabled={savingProfile}
-                        className="rounded-xl bg-[#00A8E8] px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        className="max-w-full rounded-xl bg-[#00A8E8] px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                       >
                         {savingProfile ? 'جاري الحفظ...' : 'حفظ التعديلات'}
                       </button>
@@ -1990,9 +1990,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                           type="button"
                           disabled={sendingTelegramReportNow}
                           onClick={handleSendMyTelegramReportNow}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          className="inline-flex max-w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
                         >
-                          <Send className="h-3.5 w-3.5" />
+                          <Send className="h-3.5 w-3.5 shrink-0" />
                           {sendingTelegramReportNow ? 'جاري إرسال التقرير...' : 'إرسال التقرير التفصيلي على تليجرام الآن'}
                         </button>
                       )}
