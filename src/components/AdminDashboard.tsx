@@ -69,7 +69,7 @@ import type {
   PreviousChallengeSummary,
   RewardChallenge,
   StudentWird,
-  TelegramStatusPayload,
+  WhatsappBridgeStatusPayload,
 } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ChallengeCountdownBanner } from './ChallengeCountdownBanner';
@@ -79,6 +79,13 @@ import { ChangePasswordCard } from './ChangePasswordCard';
 import { useLiveCast } from '../hooks/useLiveCast';
 import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
+import { ParentPhoneNotice } from './ParentPhoneNotice';
+import {
+  PARENT_PHONE_ERROR_MESSAGE,
+  PARENT_PHONE_PLACEHOLDER,
+  formatParentPhoneInput,
+  isValidEgyptianMobile,
+} from '../lib/phone';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -476,7 +483,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [maintenanceToggling, setMaintenanceToggling] = useState(false);
   const [showTourVideo, setShowTourVideo] = useState(false);
   const [showSwitcher, setShowSwitcher] = useState(false);
-  const [telegramStatus, setTelegramStatus] = useState<TelegramStatusPayload | null>(null);
+  const [telegramStatus, setTelegramStatus] = useState<WhatsappBridgeStatusPayload | null>(null);
   const [sendingTelegramStudentId, setSendingTelegramStudentId] = useState<number | null>(null);
   const [sendingTelegramDailyAbsence, setSendingTelegramDailyAbsence] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -621,6 +628,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Student Wird & Recitation Panel State
   const [selectedWirdStudent, setSelectedWirdStudent] = useState<AdminOverviewData['students'][number] | null>(null);
   const [editStudentPhone, setEditStudentPhone] = useState('');
+  const [newStudentPhoneError, setNewStudentPhoneError] = useState<string | null>(null);
+  const [editStudentPhoneError, setEditStudentPhoneError] = useState<string | null>(null);
   const [savingStudentPhone, setSavingStudentPhone] = useState(false);
   const [studentWirds, setStudentWirds] = useState<StudentWird[]>([]);
   const [wirdsLoading, setWirdsLoading] = useState(false);
@@ -837,7 +846,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const loadTelegramStatus = useCallback(async () => {
     if (isTeacher) return;
     try {
-      const tg = await apiRequest<TelegramStatusPayload>('/api/admin/telegram/status');
+      const tg = await apiRequest<WhatsappBridgeStatusPayload>('/api/admin/whatsapp/status');
       setTelegramStatus(tg);
     } catch {
       // Ignore background check error
@@ -863,13 +872,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     let active = true;
     const tick = () => {
       if (!active || document.visibilityState === 'hidden') return;
-      void apiRequest<{ ok: boolean; settings?: TelegramStatusPayload['settings'] } & Partial<TelegramStatusPayload>>(
-        '/api/admin/telegram/cron-tick',
+      void apiRequest<{ ok: boolean; settings?: WhatsappBridgeStatusPayload['settings'] } & Partial<WhatsappBridgeStatusPayload>>(
+        '/api/admin/whatsapp/cron-tick',
         { method: 'POST' }
       )
         .then((res) => {
           if (active && !isTeacher && res?.settings && res?.runtime) {
-            setTelegramStatus(res as TelegramStatusPayload);
+            setTelegramStatus(res as WhatsappBridgeStatusPayload);
           }
         })
         .catch(() => undefined);
@@ -889,22 +898,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setNotice(null);
     try {
       const res = await apiRequest<
-        TelegramStatusPayload & {
+        WhatsappBridgeStatusPayload & {
           ok: boolean;
           result: { sentCount: number; failedCount: number; errors?: Array<{ studentName: string; error: string }> };
         }
-      >('/api/admin/telegram/send-weekly', {
+      >('/api/admin/whatsapp/send-weekly', {
         method: 'POST',
         body: JSON.stringify({ studentId }),
       });
       setTelegramStatus(res);
       if (res.result?.sentCount > 0) {
-        showSuccess(`تم إرسال التقرير التفصيلي لحساب الطالب ${studentName} على تليجرام بنجاح.`);
+        showSuccess(`تم إرسال التقرير التفصيلي لولي أمر الطالب ${studentName} عبر واتساب بنجاح.`);
       } else {
-        setError(res.result?.errors?.[0]?.error || `تعذر إرسال تقرير الطالب ${studentName} عبر تليجرام.`);
+        setError(res.result?.errors?.[0]?.error || `تعذر إرسال تقرير الطالب ${studentName} عبر واتساب.`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : `تعذر إرسال تقرير الطالب ${studentName} عبر تليجرام.`);
+      setError(err instanceof Error ? err.message : `تعذر إرسال تقرير الطالب ${studentName} عبر واتساب.`);
     } finally {
       setSendingTelegramStudentId(null);
     }
@@ -916,23 +925,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setNotice(null);
     try {
       const res = await apiRequest<
-        TelegramStatusPayload & {
+        WhatsappBridgeStatusPayload & {
           ok: boolean;
           result: { groupSent?: boolean; skippedReason?: string; error?: string };
         }
-      >('/api/admin/telegram/send-daily-absence', { method: 'POST' });
+      >('/api/admin/whatsapp/send-daily-absence', { method: 'POST' });
       setTelegramStatus(res);
       if (res.result?.groupSent) {
-        showSuccess('تم إرسال قائمة الغياب اليومي إلى جروب التليجرام بنجاح.');
+        showSuccess('تم إرسال قائمة الغياب اليومي إلى جروب الواتساب بنجاح.');
       } else {
         setError(
           res.result?.error ||
             res.result?.skippedReason ||
-            'يرجى تحديد معرّف جروب التليجرام أولاً.'
+            'يرجى تحديد معرف جروب الواتساب أولاً.'
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر إرسال قائمة الغياب اليومي إلى جروب التليجرام.');
+      setError(err instanceof Error ? err.message : 'تعذر إرسال قائمة الغياب اليومي إلى جروب الواتساب.');
     } finally {
       setSendingTelegramDailyAbsence(false);
     }
@@ -1011,10 +1020,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleCreateStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    const normalizedPhone = formatParentPhoneInput(newStudent.phone);
+    if (!isValidEgyptianMobile(normalizedPhone)) {
+      setNewStudentPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+      setError(PARENT_PHONE_ERROR_MESSAGE);
+      return;
+    }
+    setNewStudentPhoneError(null);
     try {
       const res = await apiRequest<{ username: string; studentCode: string }>('/api/admin/students', {
         method: 'POST',
-        body: JSON.stringify(newStudent),
+        body: JSON.stringify({ ...newStudent, phone: normalizedPhone }),
       });
       setNewStudent({
         fullName: '',
@@ -1235,15 +1251,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleUpdateStudentPhone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedWirdStudent) return;
+    const normalizedPhone = formatParentPhoneInput(editStudentPhone);
+    if (!isValidEgyptianMobile(normalizedPhone)) {
+      setEditStudentPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+      setWirdError(PARENT_PHONE_ERROR_MESSAGE);
+      return;
+    }
+    setEditStudentPhoneError(null);
     setSavingStudentPhone(true);
     setWirdError(null);
     setWirdNotice(null);
     try {
       await apiRequest(`/api/admin/users/${selectedWirdStudent.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ phone: editStudentPhone }),
+        body: JSON.stringify({ phone: normalizedPhone }),
       });
-      setWirdNotice('تم حفظ رقم هاتف ولي الأمر (تليجرام) بنجاح.');
+      setEditStudentPhone(normalizedPhone);
+      setWirdNotice('تم حفظ رقم هاتف ولي الأمر بنجاح.');
       await loadOverview(true);
     } catch (err) {
       setWirdError(err instanceof Error ? err.message : 'تعذر تحديث رقم هاتف ولي الأمر.');
@@ -2191,24 +2215,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
           {isSheikh &&
             telegramStatus &&
-            (!telegramStatus.settings.hasTelegramBotToken || !telegramStatus.settings.effective_group_chat_id) &&
+            (!telegramStatus.settings.effective_server_url || !telegramStatus.settings.effective_group_id) &&
             section !== 'telegram_reports' && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/90 px-4 py-3 text-xs sm:text-sm font-bold text-sky-950">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs sm:text-sm font-bold text-emerald-950">
                 <div className="flex items-center gap-2">
-                  <Send className="h-4 w-4 shrink-0 text-[#229ED9]" />
+                  <Send className="h-4 w-4 shrink-0 text-emerald-600" />
                   <span>
-                    {!telegramStatus.settings.hasTelegramBotToken
-                      ? 'بوت تليجرام غير مربوط بعد — أضف التوكن ورقم الجروب لإرسال تقارير الغياب والتنبيهات تلقائياً.'
-                      : 'معرّف جروب التليجرام (TELEGRAM_GROUP_CHAT_ID) غير مضاف بعد — أضفه الآن لإرسال الغياب اليومي والتنبيهات العامة للجروب.'}
+                    {!telegramStatus.settings.effective_server_url
+                      ? 'سيرفر الواتساب غير مربوط بعد — أضف رابط السيرفر ومفتاح الأمان لإرسال تقارير الغياب تلقائياً.'
+                      : 'معرف جروب الواتساب (WHATSAPP_GROUP_ID) غير مضاف بعد — أضفه الآن لإرسال الغياب اليومي للجروب.'}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSection('telegram_reports')}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#229ED9] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#1C88BC] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  الربط والتقارير (تليجرام)
+                  الربط والتقارير (واتساب)
                 </button>
               </div>
             )}
@@ -2350,10 +2374,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <button
                           type="button"
                           onClick={() => setSection('telegram_reports')}
-                          className="el-btn-press inline-flex items-center gap-1.5 rounded-full bg-[#229ED9] px-4 py-2 text-xs font-bold text-white hover:bg-[#1C88BC] whitespace-nowrap cursor-pointer"
+                          className="el-btn-press inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
                         >
                           <Send className="h-4 w-4" />
-                          الربط والتقارير (تليجرام)
+                          الربط والتقارير (واتساب)
                         </button>
                       )}
                       {!isTeacher && (
@@ -2583,17 +2607,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           onChange={(e) => setNewStudent({ ...newStudent, fullName: e.target.value })}
                           className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
                         />
-                        <input
-                          type="tel"
-                          required
-                          dir="ltr"
-                          placeholder="رقم هاتف ولي الأمر (01xxxxxxxxx)"
-                          minLength={10}
-                          title="يرجى إدخال رقم هاتف ولي الأمر (مثل 01012345678)"
-                          value={newStudent.phone}
-                          onChange={(e) => setNewStudent({ ...newStudent, phone: e.target.value })}
-                          className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-num"
-                        />
+                        <div className="space-y-1.5 sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            رقم هاتف ولي الأمر <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            required
+                            dir="ltr"
+                            placeholder={PARENT_PHONE_PLACEHOLDER}
+                            title={PARENT_PHONE_ERROR_MESSAGE}
+                            value={newStudent.phone}
+                            onChange={(e) => {
+                              const formatted = formatParentPhoneInput(e.target.value);
+                              setNewStudent({ ...newStudent, phone: formatted });
+                              if (newStudentPhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                                setNewStudentPhoneError(null);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (newStudent.phone && !isValidEgyptianMobile(newStudent.phone)) {
+                                setNewStudentPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                              }
+                            }}
+                            className={`w-full rounded-lg border px-3 py-2 text-sm font-mono-num focus:outline-none ${
+                              newStudentPhoneError
+                                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                                : 'border-slate-300 focus:border-emerald-600'
+                            }`}
+                          />
+                          <ParentPhoneNotice error={newStudentPhoneError} />
+                        </div>
                         <input
                           type="password"
                           required
@@ -2728,12 +2773,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {!isTeacher && (
                               <button
                                 type="button"
-                                disabled={sendingTelegramDailyAbsence || !telegramStatus?.settings.hasTelegramBotToken}
+                                disabled={
+                                  sendingTelegramDailyAbsence ||
+                                  !telegramStatus?.settings.effective_server_url ||
+                                  !telegramStatus?.settings.effective_group_id
+                                }
                                 onClick={() => void handleSendTelegramDailyAbsence()}
-                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#229ED9] px-3.5 py-1.5 text-xs font-extrabold text-white shadow-2xs hover:bg-[#1C88BC] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                               >
                                 <Send className="h-3.5 w-3.5" />
-                                {sendingTelegramDailyAbsence ? 'جاري الإرسال...' : 'إرسال الغياب لجروب التليجرام'}
+                                {sendingTelegramDailyAbsence ? 'جاري الإرسال...' : 'إرسال الغياب لجروب الواتساب'}
                               </button>
                             )}
                           </div>
@@ -2825,7 +2874,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                               </button>
                                             )}
                                           </div>
-                                          {!isTeacher && st.telegram_chat_id && telegramStatus?.settings.hasTelegramBotToken && (
+                                          {!isTeacher &&
+                                            String(st.phone || '').replace(/[^\d]/g, '').length >= 10 &&
+                                            telegramStatus?.settings.effective_server_url && (
                                             <button
                                               type="button"
                                               disabled={sendingTelegramStudentId === st.id}
@@ -2833,11 +2884,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                                 e.stopPropagation();
                                                 void handleSendTelegramStudentReport(st.id, st.full_name);
                                               }}
-                                              title={`إرسال التقرير التفصيلي عبر تليجرام للطالب ${st.full_name}`}
-                                              className="inline-flex items-center gap-1 rounded-lg bg-[#229ED9] px-2.5 py-1 text-[11px] font-extrabold text-white shadow-2xs hover:bg-[#1C88BC] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                                              title={`إرسال التقرير التفصيلي عبر واتساب لولي أمر الطالب ${st.full_name}`}
+                                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                                             >
                                               <Send className="h-3 w-3" />
-                                              {sendingTelegramStudentId === st.id ? 'جاري الإرسال...' : 'تقرير تليجرام'}
+                                              {sendingTelegramStudentId === st.id ? 'جاري الإرسال...' : 'تقرير واتساب'}
                                             </button>
                                           )}
                                           {pendingCount > 0 && (
@@ -5015,12 +5066,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {!isTeacher && (
                             <button
                               type="button"
-                              disabled={sendingTelegramDailyAbsence || !telegramStatus?.settings.hasTelegramBotToken}
+                              disabled={
+                                sendingTelegramDailyAbsence ||
+                                !telegramStatus?.settings.effective_server_url ||
+                                !telegramStatus?.settings.effective_group_id
+                              }
                               onClick={() => void handleSendTelegramDailyAbsence()}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#229ED9] px-4 py-2 text-xs font-extrabold text-white shadow-2xs hover:bg-[#1C88BC] disabled:opacity-50 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                             >
                               <Send className="h-4 w-4" />
-                              {sendingTelegramDailyAbsence ? 'جاري الإرسال...' : 'إرسال الغياب اليومي لجروب التليجرام'}
+                              {sendingTelegramDailyAbsence ? 'جاري الإرسال...' : 'إرسال الغياب اليومي لجروب الواتساب'}
                             </button>
                           )}
                         </div>
@@ -5695,7 +5750,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {/* TELEGRAM BOT LINKING & AUTOMATED REPORTS */}
               {section === 'telegram_reports' && !isTeacher && (
-                <Suspense fallback={<div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">جاري تحميل تقارير تليجرام...</div>}>
+                <Suspense fallback={<div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">جاري تحميل إعدادات تقارير الواتساب...</div>}>
                   <TelegramReportsPanel
                     students={data.students}
                     initialStatus={telegramStatus}
@@ -5737,19 +5792,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {!isTeacher && selectedWirdStudent.telegram_chat_id && telegramStatus?.settings.hasTelegramBotToken && (
+                {!isTeacher &&
+                  String(selectedWirdStudent.phone || '').replace(/[^\d]/g, '').length >= 10 &&
+                  telegramStatus?.settings.effective_server_url && (
                   <button
                     type="button"
                     disabled={sendingTelegramStudentId === selectedWirdStudent.id}
                     onClick={() =>
                       void handleSendTelegramStudentReport(selectedWirdStudent.id, selectedWirdStudent.full_name)
                     }
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#229ED9] px-3 py-1.5 text-xs font-extrabold text-white shadow-2xs hover:bg-[#1C88BC] disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-2xs hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="h-3.5 w-3.5" />
                     {sendingTelegramStudentId === selectedWirdStudent.id
                       ? 'جاري الإرسال...'
-                      : 'إرسال التقرير على تليجرام'}
+                      : 'إرسال التقرير على واتساب'}
                   </button>
                 )}
                 <button
@@ -5772,29 +5829,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {!isTeacher && (
               <form
                 onSubmit={handleUpdateStudentPhone}
-                className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-3"
+                className="space-y-2 rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-3"
               >
-                <label className="text-xs font-bold text-slate-700 whitespace-nowrap">
-                  رقم هاتف ولي الأمر (تليجرام):
-                </label>
-                <input
-                  type="tel"
-                  required
-                  dir="ltr"
-                  placeholder="01xxxxxxxxx"
-                  minLength={10}
-                  title="يرجى إدخال رقم هاتف ولي الأمر (مثل 01012345678)"
-                  value={editStudentPhone}
-                  onChange={(e) => setEditStudentPhone(e.target.value)}
-                  className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-mono-num focus:border-[#00A8E8] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={savingStudentPhone}
-                  className="rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                >
-                  {savingStudentPhone ? 'جاري الحفظ...' : 'حفظ الرقم'}
-                </button>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <label className="text-xs font-bold text-slate-700 whitespace-nowrap">
+                    رقم هاتف ولي الأمر:
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    required
+                    dir="ltr"
+                    placeholder={PARENT_PHONE_PLACEHOLDER}
+                    title={PARENT_PHONE_ERROR_MESSAGE}
+                    value={editStudentPhone}
+                    onChange={(e) => {
+                      const formatted = formatParentPhoneInput(e.target.value);
+                      setEditStudentPhone(formatted);
+                      if (editStudentPhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                        setEditStudentPhoneError(null);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (editStudentPhone && !isValidEgyptianMobile(editStudentPhone)) {
+                        setEditStudentPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                      }
+                    }}
+                    className={`flex-1 rounded-xl border bg-white px-3 py-1.5 text-xs font-mono-num focus:outline-none ${
+                      editStudentPhoneError
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 focus:border-emerald-600'
+                    }`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingStudentPhone}
+                    className="rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {savingStudentPhone ? 'جاري الحفظ...' : 'حفظ الرقم'}
+                  </button>
+                </div>
+                <ParentPhoneNotice error={editStudentPhoneError} />
               </form>
             )}
 

@@ -293,6 +293,52 @@ export interface TelegramStatusPayload {
   logs: TelegramLogItem[];
 }
 
+export interface WhatsappGroupItem {
+  id: string;
+  name: string;
+  participantsCount?: number;
+}
+
+export interface WhatsappBridgeSettings {
+  id: number;
+  daily_absence_enabled: boolean;
+  daily_absence_hour: number;
+  daily_absence_minute: number;
+  daily_absence_days?: number[];
+  weekly_reports_enabled: boolean;
+  weekly_reports_day: number;
+  weekly_reports_hour: number;
+  whatsapp_enabled: boolean;
+  whatsapp_server_url: string;
+  effective_server_url: string;
+  hasWhatsappApiSecret: boolean;
+  whatsapp_group_id: string;
+  effective_group_id: string;
+  target_group_name?: string | null;
+  hasEnvServerUrl?: boolean;
+  hasEnvApiSecret?: boolean;
+  hasEnvGroupId?: boolean;
+  last_daily_absence_sent_date: string | null;
+  last_weekly_report_week_key: string | null;
+  qr_page_url: string | null;
+  updated_at: string;
+}
+
+export interface WhatsappBridgeStatusPayload {
+  runtime: {
+    serverless: boolean;
+    persistentStorageReady?: boolean;
+    cairoTime?: string;
+  };
+  settings: WhatsappBridgeSettings;
+  cachedGroups: WhatsappGroupItem[];
+  parentStats: {
+    studentsWithPhone: number;
+    totalActiveStudents: number;
+  };
+  logs: TelegramLogItem[];
+}
+
 export interface DailyAbsencePreview {
   date: string;
   absentCount: number;

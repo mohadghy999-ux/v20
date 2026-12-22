@@ -133,7 +133,7 @@ export function normalizeUnifiedParentPhone(phone: string): string {
 }
 
 export function isValidUnifiedParentPhone(phone: string): boolean {
-  return /^01\d{9}$/.test(normalizeUnifiedParentPhone(phone));
+  return /^01[0125]\d{8}$/.test(normalizeUnifiedParentPhone(phone));
 }
 
 export function normalizeArabicName(name: string): string {

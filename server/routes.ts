@@ -86,6 +86,19 @@ import {
   verifyTelegramWebhookSecret,
 } from './telegram.ts';
 import {
+  fetchWhatsappGroups,
+  getEffectiveWhatsappGroupId,
+  getEffectiveWhatsappServerUrl,
+  getWhatsappStatusPayload,
+  isValidWhatsappGroupId,
+  normalizeWhatsappServerUrl,
+  runScheduledWhatsappCron,
+  sendWhatsappDailyAbsenceReport,
+  sendWhatsappGroupMessage,
+  sendWhatsappWeeklyReportsToParents,
+  testSendToWhatsappGroup,
+} from './whatsappBridge.ts';
+import {
   ensureExpiredChallengesDrawn,
   getPreviousChallengesPayload,
   parseRewardImages,
@@ -772,16 +785,15 @@ export function registerRoutes(app: Express): void {
       }
     }
 
-    const originUrl = getRequestOriginUrl(req);
     try {
       const autoAbsence = await runAutoAbsenceJob({ forceRun: false });
-      const telegram = await runScheduledTelegramCron({ originUrl });
+      const whatsapp = await runScheduledWhatsappCron();
 
       res.json({
         ok: true,
         timestamp: new Date().toISOString(),
         autoAbsence,
-        telegram,
+        whatsapp,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر تنفيذ المهام المجدولة.';
@@ -1204,7 +1216,7 @@ export function registerRoutes(app: Express): void {
       }
       if (typeof phone !== 'string' || !isValidUnifiedParentPhone(phone)) {
         res.status(400).json({
-          error: 'يرجى إدخال رقم هاتف ولي الأمر (تليجرام) بصيغة موحدة صحيحة (11 رقماً تبدأ بـ 01 مثل 01012345678).',
+          error: 'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
         });
         return;
       }
@@ -3643,7 +3655,7 @@ export function registerRoutes(app: Express): void {
       }
       if (typeof phone !== 'string' || !isValidUnifiedParentPhone(phone)) {
         res.status(400).json({
-          error: 'يرجى إدخال رقم هاتف ولي الأمر (تليجرام) بصيغة موحدة صحيحة (11 رقماً تبدأ بـ 01 مثل 01012345678).',
+          error: 'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
         });
         return;
       }
@@ -3753,7 +3765,7 @@ export function registerRoutes(app: Express): void {
         if (target.role === 'student') {
           if (typeof phone !== 'string' || !isValidUnifiedParentPhone(phone)) {
             res.status(400).json({
-              error: 'يرجى إدخال رقم هاتف ولي الأمر (تليجرام) بصيغة موحدة صحيحة (11 رقماً تبدأ بـ 01 مثل 01012345678).',
+              error: 'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
             });
             return;
           }
@@ -6192,14 +6204,14 @@ export function registerRoutes(app: Express): void {
         if (phone !== undefined) {
           if (typeof phone !== 'string' || !isValidUnifiedParentPhone(phone)) {
             res.status(400).json({
-              error: 'يرجى إدخال رقم هاتف ولي الأمر (تليجرام) بصيغة موحدة صحيحة (11 رقماً تبدأ بـ 01 مثل 01012345678).',
+              error: 'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
             });
             return;
           }
           nextPhone = normalizeUnifiedParentPhone(phone);
         } else if (!existing.phone || !isValidUnifiedParentPhone(existing.phone)) {
           res.status(400).json({
-            error: 'يرجى إدخال رقم هاتف ولي الأمر (تليجرام) بصيغة موحدة صحيحة (11 رقماً تبدأ بـ 01 مثل 01012345678).',
+            error: 'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
           });
           return;
         }
@@ -7643,6 +7655,352 @@ export function registerRoutes(app: Express): void {
       res.json({
         ok: true,
         ...(await getTelegramStatusPayload({ originUrl: getRequestOriginUrl(req), checkConnection: false })),
+      });
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // CUSTOM WHATSAPP BRIDGE SERVER SETUP, GROUPS PROXY & REPORTING
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/admin/whatsapp/status',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (_req, res) => {
+      res.json(await getWhatsappStatusPayload());
+    })
+  );
+
+  const saveWhatsappSettingsHandler = ah(async (req: AuthenticatedRequest, res) => {
+    const {
+      whatsapp_server_url,
+      whatsapp_api_secret,
+      whatsapp_group_id,
+      target_group_name,
+      whatsapp_enabled,
+      daily_absence_enabled,
+      daily_absence_hour,
+      daily_absence_minute,
+      daily_absence_days,
+      weekly_reports_enabled,
+      weekly_reports_day,
+      weekly_reports_hour,
+    } = req.body || {};
+
+    const current = await getMessagingSettings();
+
+    let nextServerUrl = current.whatsapp_server_url || null;
+    if (typeof whatsapp_server_url === 'string') {
+      const check = normalizeWhatsappServerUrl(whatsapp_server_url);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error || 'رابط سيرفر الواتساب غير صالح.' });
+        return;
+      }
+      nextServerUrl = check.url || null;
+    }
+
+    let nextApiSecret = current.whatsapp_api_secret || null;
+    if (typeof whatsapp_api_secret === 'string') {
+      const trimmedSecret = whatsapp_api_secret.trim();
+      if (trimmedSecret) {
+        nextApiSecret = trimmedSecret;
+      }
+    }
+
+    let nextGroupId = current.whatsapp_group_id || null;
+    if (typeof whatsapp_group_id === 'string') {
+      const trimmedGroupId = whatsapp_group_id.trim();
+      if (!trimmedGroupId) {
+        nextGroupId = null;
+      } else if (!isValidWhatsappGroupId(trimmedGroupId)) {
+        res.status(400).json({
+          error: 'صيغة معرف جروب الواتساب غير صالحة (مثال: 120363415943050273@g.us).',
+        });
+        return;
+      } else {
+        nextGroupId = trimmedGroupId;
+      }
+    }
+
+    const nextGroupName =
+      typeof target_group_name === 'string'
+        ? target_group_name.trim() || null
+        : current.target_group_name || null;
+
+    const hourAbs =
+      daily_absence_hour !== undefined
+        ? parseBoundedInt(daily_absence_hour, 0, 23, 8)
+        : parseBoundedInt(current.daily_absence_hour, 0, 23, 8);
+    const minAbs =
+      daily_absence_minute !== undefined
+        ? parseBoundedInt(daily_absence_minute, 0, 59, 0)
+        : parseBoundedInt(current.daily_absence_minute, 0, 59, 30);
+    const dayWeek =
+      weekly_reports_day !== undefined
+        ? parseBoundedInt(weekly_reports_day, 0, 6, 5)
+        : parseBoundedInt(current.weekly_reports_day, 0, 6, 5);
+    const hourWeek =
+      weekly_reports_hour !== undefined
+        ? parseBoundedInt(weekly_reports_hour, 0, 23, 18)
+        : parseBoundedInt(current.weekly_reports_hour, 0, 23, 18);
+
+    const nextDailyAbsenceDays =
+      daily_absence_days !== undefined
+        ? serializeDayIndicesList(daily_absence_days, [])
+        : current.daily_absence_days !== undefined && current.daily_absence_days !== null
+        ? serializeDayIndicesList(current.daily_absence_days, [0, 1, 2, 3, 4, 5, 6])
+        : '0,1,2,3,4,5,6';
+
+    const now = new Date().toISOString();
+    await db.run(
+      `UPDATE whatsapp_settings SET
+         whatsapp_server_url = ?,
+         whatsapp_api_secret = ?,
+         whatsapp_group_id = ?,
+         target_group_jid = ?,
+         target_group_name = ?,
+         whatsapp_enabled = ?,
+         daily_absence_enabled = ?,
+         daily_absence_hour = ?,
+         daily_absence_minute = ?,
+         daily_absence_days = ?,
+         weekly_reports_enabled = ?,
+         weekly_reports_day = ?,
+         weekly_reports_hour = ?,
+         updated_at = ?
+       WHERE id = 1`,
+      nextServerUrl,
+      nextApiSecret,
+      nextGroupId,
+      nextGroupId,
+      nextGroupName,
+      whatsapp_enabled === undefined ? Number(current.whatsapp_enabled ?? 1) : whatsapp_enabled ? 1 : 0,
+      daily_absence_enabled === undefined ? Number(current.daily_absence_enabled ?? 1) : daily_absence_enabled ? 1 : 0,
+      hourAbs,
+      minAbs,
+      nextDailyAbsenceDays,
+      weekly_reports_enabled === undefined ? Number(current.weekly_reports_enabled ?? 1) : weekly_reports_enabled ? 1 : 0,
+      dayWeek,
+      hourWeek,
+      now
+    );
+    invalidateMessagingSettingsCache();
+
+    await logAudit({
+      actorType: req.auth!.role,
+      actorId: req.auth!.userId || req.auth!.teamSessionId,
+      actorLabel: req.auth!.label,
+      action: 'whatsapp_bridge_settings_updated',
+      targetType: 'whatsapp_settings',
+      targetId: 1,
+      details: `الجروب: ${nextGroupId || 'غير محدد'} | موعد الغياب: ${hourAbs}:${String(minAbs).padStart(2, '0')}`,
+    });
+
+    broadcastCommunityEvent('platform:data_changed', { reason: 'whatsapp_settings_updated' });
+    res.json({ ok: true, ...(await getWhatsappStatusPayload()) });
+  });
+
+  app.post('/api/admin/whatsapp/setup', authenticate, requireRoles('sheikh', 'team'), saveWhatsappSettingsHandler);
+  app.patch('/api/admin/whatsapp/settings', authenticate, requireRoles('sheikh', 'team'), saveWhatsappSettingsHandler);
+  app.put('/api/admin/whatsapp/settings', authenticate, requireRoles('sheikh', 'team'), saveWhatsappSettingsHandler);
+
+  app.post(
+    '/api/admin/whatsapp/groups',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req, res) => {
+      try {
+        const result = await fetchWhatsappGroups({
+          serverUrlInput:
+            typeof req.body?.whatsapp_server_url === 'string'
+              ? req.body.whatsapp_server_url
+              : undefined,
+          apiSecretInput:
+            typeof req.body?.whatsapp_api_secret === 'string'
+              ? req.body.whatsapp_api_secret
+              : undefined,
+          saveToCache: true,
+        });
+        res.json({
+          ok: true,
+          groups: result.groups,
+          serverUrl: result.serverUrl,
+          ...(await getWhatsappStatusPayload()),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'تعذر جلب جروبات الواتساب المتاحة.',
+        });
+      }
+    })
+  );
+
+  app.post(
+    '/api/admin/whatsapp/test-group',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      try {
+        const result = await testSendToWhatsappGroup({
+          serverUrlInput:
+            typeof req.body?.whatsapp_server_url === 'string'
+              ? req.body.whatsapp_server_url
+              : undefined,
+          apiSecretInput:
+            typeof req.body?.whatsapp_api_secret === 'string'
+              ? req.body.whatsapp_api_secret
+              : undefined,
+          groupIdInput:
+            typeof req.body?.whatsapp_group_id === 'string'
+              ? req.body.whatsapp_group_id
+              : undefined,
+          actorLabel: req.auth!.label,
+        });
+        res.json({
+          ...result,
+          ...(await getWhatsappStatusPayload()),
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'تعذر إرسال رسالة الاختبار إلى جروب الواتساب.',
+        });
+      }
+    })
+  );
+
+  app.post(
+    '/api/admin/whatsapp/send-daily-absence',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      try {
+        const result = await sendWhatsappDailyAbsenceReport({
+          force: true,
+          actorLabel: req.auth!.label,
+        });
+        if (!result.executed && result.skippedReason) {
+          res.status(400).json({ error: result.error || result.skippedReason });
+          return;
+        }
+        res.json({ ok: true, result, ...(await getWhatsappStatusPayload()) });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر إرسال قائمة الغياب اليومي إلى جروب الواتساب.';
+        await logTechnical('error', 'whatsapp_send_daily_absence', 'فشل إرسال الغياب اليومي إلى واتساب', msg).catch(
+          () => undefined
+        );
+        res.status(500).json({ error: msg });
+      }
+    })
+  );
+
+  app.post(
+    '/api/admin/whatsapp/send-weekly',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const studentId = req.body?.studentId ? Number(req.body.studentId) : undefined;
+      try {
+        const result = await sendWhatsappWeeklyReportsToParents({
+          force: true,
+          onlyStudentId: studentId,
+          actorLabel: req.auth!.label,
+        });
+        if (studentId && result.sentCount === 0) {
+          res.status(400).json({
+            error:
+              result.errors[0]?.error ||
+              result.skippedReason ||
+              'تعذر إرسال التقرير عبر واتساب لولي أمر الطالب.',
+          });
+          return;
+        }
+        res.json({ ok: true, result, ...(await getWhatsappStatusPayload()) });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر إرسال التقارير الأسبوعية عبر واتساب.';
+        await logTechnical('error', 'whatsapp_send_weekly', 'فشل إرسال التقارير الأسبوعية إلى واتساب', msg).catch(
+          () => undefined
+        );
+        res.status(500).json({ error: msg });
+      }
+    })
+  );
+
+  app.post(
+    '/api/admin/whatsapp/cron-tick',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (_req, res) => {
+      const autoAbsence = await runAutoAbsenceJob({ forceRun: false });
+      const whatsapp = await runScheduledWhatsappCron();
+      res.json({
+        ok: true,
+        autoAbsence,
+        whatsapp,
+        ...(await getWhatsappStatusPayload()),
+      });
+    })
+  );
+
+  app.get(
+    '/api/admin/whatsapp/daily-absence-preview',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (_req, res) => {
+      const preview = await buildDailyAbsenceReport();
+      res.json(preview);
+    })
+  );
+
+  app.get(
+    '/api/admin/whatsapp/preview-weekly/:studentId',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req, res) => {
+      try {
+        const preview = await buildWeeklyStudentReport(Number(req.params.studentId));
+        res.json(preview);
+      } catch (err) {
+        res.status(404).json({ error: err instanceof Error ? err.message : 'الطالب غير موجود.' });
+      }
+    })
+  );
+
+  app.post(
+    '/api/admin/whatsapp/test-message',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req, res) => {
+      const { groupId, message } = req.body || {};
+      const settings = await getMessagingSettings();
+      const serverUrl = getEffectiveWhatsappServerUrl(settings);
+      if (!serverUrl) {
+        res.status(400).json({ error: 'يرجى حفظ رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) أولاً.' });
+        return;
+      }
+      const targetGroup =
+        typeof groupId === 'string' && groupId.trim()
+          ? groupId.trim()
+          : getEffectiveWhatsappGroupId(settings);
+      if (!targetGroup || !isValidWhatsappGroupId(targetGroup)) {
+        res.status(400).json({ error: 'يرجى تحديد معرف جروب واتساب صالح (مثل 120363415943050273@g.us).' });
+        return;
+      }
+      const sendRes = await sendWhatsappGroupMessage({
+        groupId: targetGroup,
+        message:
+          typeof message === 'string' && message.trim()
+            ? message.trim()
+            : 'رسالة تجريبية من منصة الشيخ عمارة السعدني رحمه الله.',
+        jobType: 'whatsapp_manual_test',
+        recipientName: settings.target_group_name || 'جروب الواتساب',
+      });
+      if (!sendRes.ok) {
+        res.status(400).json({ error: sendRes.error || 'فشل إرسال رسالة الاختبار على واتساب.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        ...(await getWhatsappStatusPayload()),
       });
     })
   );

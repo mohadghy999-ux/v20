@@ -860,6 +860,10 @@ const SQLITE_SCHEMA_SQL = `
     telegram_group_invite_link TEXT,
     telegram_last_daily_absence_date TEXT,
     telegram_last_weekly_report_week_key TEXT,
+    whatsapp_server_url TEXT,
+    whatsapp_api_secret TEXT,
+    whatsapp_group_id TEXT,
+    whatsapp_enabled INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL
   );
 
@@ -1372,6 +1376,10 @@ const POSTGRES_SCHEMA_SQL = `
     telegram_group_invite_link TEXT,
     telegram_last_daily_absence_date TEXT,
     telegram_last_weekly_report_week_key TEXT,
+    whatsapp_server_url TEXT,
+    whatsapp_api_secret TEXT,
+    whatsapp_group_id TEXT,
+    whatsapp_enabled INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL
   );
 
@@ -1415,7 +1423,7 @@ const POSTGRES_SCHEMA_SQL = `
   );
 `;
 
-const CURRENT_PG_SCHEMA_VERSION = '2026-12-14-v20-4';
+const CURRENT_PG_SCHEMA_VERSION = '2026-12-22-v20-5';
 
 async function readPgSchemaFastState(queryable: pg.Pool | pg.PoolClient): Promise<{
   version: string | null;
@@ -1564,6 +1572,10 @@ export async function initDatabase(): Promise<void> {
         ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS telegram_last_daily_absence_date TEXT;
         ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS telegram_last_weekly_report_week_key TEXT;
         ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS daily_absence_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6';
+        ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS whatsapp_server_url TEXT;
+        ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS whatsapp_api_secret TEXT;
+        ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS whatsapp_group_id TEXT;
+        ALTER TABLE whatsapp_settings ADD COLUMN IF NOT EXISTS whatsapp_enabled INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS unit_points DOUBLE PRECISION;
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS points_awarded DOUBLE PRECISION;
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS session_wird_count INTEGER;
@@ -1870,6 +1882,18 @@ export async function initDatabase(): Promise<void> {
   }
   if (!waCols.some((c) => c.name === 'daily_absence_days')) {
     await db.exec(`ALTER TABLE whatsapp_settings ADD COLUMN daily_absence_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6';`);
+  }
+  if (!waCols.some((c) => c.name === 'whatsapp_server_url')) {
+    await db.exec(`ALTER TABLE whatsapp_settings ADD COLUMN whatsapp_server_url TEXT;`);
+  }
+  if (!waCols.some((c) => c.name === 'whatsapp_api_secret')) {
+    await db.exec(`ALTER TABLE whatsapp_settings ADD COLUMN whatsapp_api_secret TEXT;`);
+  }
+  if (!waCols.some((c) => c.name === 'whatsapp_group_id')) {
+    await db.exec(`ALTER TABLE whatsapp_settings ADD COLUMN whatsapp_group_id TEXT;`);
+  }
+  if (!waCols.some((c) => c.name === 'whatsapp_enabled')) {
+    await db.exec(`ALTER TABLE whatsapp_settings ADD COLUMN whatsapp_enabled INTEGER NOT NULL DEFAULT 1;`);
   }
   const wirdSchema = await db.get<{ sql: string }>(
     `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'student_wirds'`

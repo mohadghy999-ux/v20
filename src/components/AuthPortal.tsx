@@ -25,6 +25,13 @@ import { ApiError, apiRequest, loadStoredDeviceCredentials, setMemoryToken } fro
 import type { AuthSession, BootstrapData, DeviceAccount } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TopBarClock } from './TopBarClock';
+import { ParentPhoneNotice } from './ParentPhoneNotice';
+import {
+  PARENT_PHONE_ERROR_MESSAGE,
+  PARENT_PHONE_PLACEHOLDER,
+  formatParentPhoneInput,
+  isValidEgyptianMobile,
+} from '../lib/phone';
 
 const PlatformTourVideoModal = lazy(() =>
   import('./PlatformTourVideoModal').then((m) => ({ default: m.PlatformTourVideoModal }))
@@ -84,6 +91,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [stdLoginPassword, setStdLoginPassword] = useState('');
   const [stdFullName, setStdFullName] = useState('');
   const [stdPhone, setStdPhone] = useState('');
+  const [stdPhoneError, setStdPhoneError] = useState<string | null>(null);
   const [stdAge, setStdAge] = useState('12');
   const [stdIsKhatem, setStdIsKhatem] = useState<boolean>(false);
   const [stdGroupId, setStdGroupId] = useState<string>(
@@ -179,6 +187,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           user: data.user,
         });
       } else {
+        const normalizedStdPhone = formatParentPhoneInput(stdPhone);
+        if (!isValidEgyptianMobile(normalizedStdPhone)) {
+          setStdPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+          setError(PARENT_PHONE_ERROR_MESSAGE);
+          return;
+        }
+        setStdPhoneError(null);
         const activeCreds = deviceCreds || loadStoredDeviceCredentials();
         const data = await apiRequest<{
           token: string;
@@ -189,7 +204,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           method: 'POST',
           body: JSON.stringify({
             fullName: stdFullName,
-            phone: stdPhone,
+            phone: normalizedStdPhone,
             age: Number(stdAge) || 12,
             isKhatem: stdIsKhatem,
             groupId: stdGroupId ? Number(stdGroupId) : null,
@@ -722,24 +737,37 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                             className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
                           />
                         </div>
-                        <div>
+                        <div className="sm:col-span-2">
                           <label className="block text-xs font-bold text-slate-700 mb-1">
-                            رقم هاتف ولي الأمر (تليجرام) <span className="text-rose-600">*</span>
+                            رقم هاتف ولي الأمر <span className="text-rose-600">*</span>
                           </label>
                           <input
                             type="tel"
+                            inputMode="numeric"
                             required
                             dir="ltr"
-                            placeholder="01xxxxxxxxx"
-                            minLength={10}
-                            title="يرجى إدخال رقم هاتف ولي الأمر (مثل 01012345678)"
+                            placeholder={PARENT_PHONE_PLACEHOLDER}
+                            title={PARENT_PHONE_ERROR_MESSAGE}
                             value={stdPhone}
-                            onChange={(e) => setStdPhone(e.target.value)}
-                            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-sm font-mono-num focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                            onChange={(e) => {
+                              const formatted = formatParentPhoneInput(e.target.value);
+                              setStdPhone(formatted);
+                              if (stdPhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                                setStdPhoneError(null);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (stdPhone && !isValidEgyptianMobile(stdPhone)) {
+                                setStdPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                              }
+                            }}
+                            className={`w-full rounded-xl border px-3 py-2 text-sm font-mono-num focus:bg-white focus:outline-none ${
+                              stdPhoneError
+                                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                                : 'border-slate-200/80 bg-[#F8FAFC] focus:border-emerald-600'
+                            }`}
                           />
-                          <p className="mt-1 text-[10px] text-slate-500">
-                            بصيغة موحدة (مثال: <span className="font-mono-num" dir="ltr">01012345678</span>) لربط تليجرام ولي الأمر تلقائياً
-                          </p>
+                          <ParentPhoneNotice error={stdPhoneError} className="mt-1.5" />
                         </div>
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">العمر</label>
@@ -1212,7 +1240,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               أحدث مميزات {bootstrap.academyName || 'منصة الشيخ عمارة السعدني رحمه الله'}
             </h2>
             <p className="text-sm leading-relaxed text-slate-600 max-w-2xl">
-              منظومة تعليمية وإدارية متكاملة تجمع بين التسميع اليومي والتحديات الأسبوعية، وتقارير تليجرام المخصصة، والمساعد الذكي الفوري بالصوت والتلاوة.
+              منظومة تعليمية وإدارية متكاملة تجمع بين التسميع اليومي والتحديات الأسبوعية، وتقارير الواتساب المخصصة، والمساعد الذكي الفوري بالصوت والتلاوة.
             </p>
           </div>
 
@@ -1249,7 +1277,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="text-xs font-bold text-[#0086BA]">
-                    <span className="tabular-nums">02.</span> تليجرام والغياب والعطلات
+                    <span className="tabular-nums">02.</span> واتساب والغياب والعطلات
                   </div>
                   <h3 className="font-display text-lg font-extrabold text-slate-900 leading-snug">
                     جدولة أيام الغياب والإجازات تلقائياً

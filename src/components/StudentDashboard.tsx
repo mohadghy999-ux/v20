@@ -53,6 +53,13 @@ import { ChangePasswordCard } from './ChangePasswordCard';
 import { useLiveCast } from '../hooks/useLiveCast';
 import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
+import { ParentPhoneNotice } from './ParentPhoneNotice';
+import {
+  PARENT_PHONE_ERROR_MESSAGE,
+  PARENT_PHONE_PLACEHOLDER,
+  formatParentPhoneInput,
+  isValidEgyptianMobile,
+} from '../lib/phone';
 
 const SupportChatPanel = lazy(() =>
   import('./SupportChatPanel').then((m) => ({ default: m.SupportChatPanel }))
@@ -261,6 +268,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const [toast, setToast] = useState<string | null>(null);
 
   // Passwordless Self-Profile Edit State
+  const [profilePhoneError, setProfilePhoneError] = useState<string | null>(null);
   const [profileForm, setProfileForm] = useState({
     fullName: '',
     phone: '',
@@ -448,13 +456,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const normalizedPhone = formatParentPhoneInput(profileForm.phone);
+    if (!isValidEgyptianMobile(normalizedPhone)) {
+      setProfilePhoneError(PARENT_PHONE_ERROR_MESSAGE);
+      setToast(PARENT_PHONE_ERROR_MESSAGE);
+      return;
+    }
+    setProfilePhoneError(null);
     setSavingProfile(true);
     try {
       const res = await apiRequest<{ ok: boolean; user: AuthUser }>('/api/account/profile', {
         method: 'PATCH',
         body: JSON.stringify({
           fullName: profileForm.fullName,
-          phone: profileForm.phone,
+          phone: normalizedPhone,
           username: profileForm.username,
           age: Number(profileForm.age) || 12,
           isKhatem: profileForm.isKhatem,
@@ -1990,24 +2005,37 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                           className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
                         />
                       </div>
-                      <div>
+                      <div className="sm:col-span-2">
                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                          رقم هاتف ولي الأمر (تليجرام) <span className="text-rose-600">*</span>
+                          رقم هاتف ولي الأمر <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="tel"
+                          inputMode="numeric"
                           required
                           dir="ltr"
-                          placeholder="01xxxxxxxxx"
-                          minLength={10}
-                          title="يرجى إدخال رقم هاتف ولي الأمر (مثل 01012345678)"
+                          placeholder={PARENT_PHONE_PLACEHOLDER}
+                          title={PARENT_PHONE_ERROR_MESSAGE}
                           value={profileForm.phone}
-                          onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
-                          className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-mono-num focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                          onChange={(e) => {
+                            const formatted = formatParentPhoneInput(e.target.value);
+                            setProfileForm({ ...profileForm, phone: formatted });
+                            if (profilePhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                              setProfilePhoneError(null);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (profileForm.phone && !isValidEgyptianMobile(profileForm.phone)) {
+                              setProfilePhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                            }
+                          }}
+                          className={`w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono-num focus:bg-white focus:outline-none ${
+                            profilePhoneError
+                              ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                              : 'border-slate-200/80 bg-[#F8FAFC] focus:border-emerald-600'
+                          }`}
                         />
-                        <p className="mt-1 text-[10px] text-slate-500">
-                          صيغة موحدة (مثال: <span className="font-mono-num" dir="ltr">01012345678</span>)
-                        </p>
+                        <ParentPhoneNotice error={profilePhoneError} className="mt-1.5" />
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">اسم المستخدم</label>

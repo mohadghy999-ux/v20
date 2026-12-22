@@ -29,6 +29,15 @@ export interface MessagingSettingsRow {
   telegram_group_invite_link?: string | null;
   telegram_last_daily_absence_date?: string | null;
   telegram_last_weekly_report_week_key?: string | null;
+  last_daily_absence_sent_date?: string | null;
+  last_weekly_report_week_key?: string | null;
+  target_group_jid?: string | null;
+  target_group_name?: string | null;
+  cached_groups_json?: string | null;
+  whatsapp_server_url?: string | null;
+  whatsapp_api_secret?: string | null;
+  whatsapp_group_id?: string | null;
+  whatsapp_enabled?: number;
   updated_at: string;
 }
 
@@ -88,6 +97,10 @@ export type MessagingLogJobType =
   | 'telegram_student_instant_report'
   | 'telegram_general_alert'
   | 'telegram_group_test'
+  | 'whatsapp_daily_absence_group'
+  | 'whatsapp_weekly_parent_report'
+  | 'whatsapp_group_test'
+  | 'whatsapp_manual_test'
   | 'manual_test';
 
 export async function logMessagingMessage(entry: {
@@ -385,6 +398,7 @@ export interface WeeklyReportStudentRow {
   full_name: string;
   student_code: string;
   phone?: string | null;
+  parent_whatsapp?: string | null;
   parent_relation: string | null;
   telegram_chat_id: string | null;
   telegram_username: string | null;
@@ -505,7 +519,7 @@ export async function buildWeeklyStudentReport(studentId: number): Promise<{
   message: string;
 }> {
   const student = await db.get<WeeklyReportStudentRow>(
-    `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_relation,
+    `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_whatsapp, u.parent_relation,
             u.telegram_chat_id, u.telegram_username, u.is_khatem,
             g.name as group_name, t.full_name as teacher_name
      FROM users u
@@ -616,7 +630,7 @@ export async function buildAllWeeklyStudentReportsMap(onlyStudentId?: number): P
 
   const students = onlyStudentId
     ? await db.all<WeeklyReportStudentRow>(
-        `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_relation,
+        `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_whatsapp, u.parent_relation,
                 u.telegram_chat_id, u.telegram_username, u.is_khatem,
                 g.name as group_name, t.full_name as teacher_name
          FROM users u
@@ -626,7 +640,7 @@ export async function buildAllWeeklyStudentReportsMap(onlyStudentId?: number): P
         onlyStudentId
       )
     : await db.all<WeeklyReportStudentRow>(
-        `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_relation,
+        `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_whatsapp, u.parent_relation,
                 u.telegram_chat_id, u.telegram_username, u.is_khatem,
                 g.name as group_name, t.full_name as teacher_name
          FROM users u
