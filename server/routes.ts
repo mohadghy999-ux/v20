@@ -7905,12 +7905,13 @@ export function registerRoutes(app: Express): void {
           onlyStudentId: studentId,
           actorLabel: req.auth!.label,
         });
-        if (studentId && result.sentCount === 0) {
+        if (!result.executed && result.sentCount === 0) {
           res.status(400).json({
             error:
               result.errors[0]?.error ||
               result.skippedReason ||
-              'تعذر إرسال التقرير عبر واتساب لولي أمر الطالب.',
+              'تعذر إرسال التقرير عبر واتساب لأولياء الأمور.',
+            result,
           });
           return;
         }

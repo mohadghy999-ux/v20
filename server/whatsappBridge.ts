@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { db, isPersistentStorageReady, isServerlessRuntime, logAudit, logTechnical } from './db.ts';
-import { getCairoHourMinute } from './security.ts';
+import { getCairoHourMinute, normalizeUnifiedParentPhone } from './security.ts';
 import {
   buildAllWeeklyStudentReportsMap,
   buildDailyAbsenceReport,
@@ -10,7 +10,6 @@ import {
   getMessagingSettings,
   invalidateMessagingSettingsCache,
   logMessagingMessage,
-  normalizePhoneForMatch,
   parseDayIndicesList,
   type MessagingLogJobType,
   type MessagingSettingsRow,
@@ -274,13 +273,61 @@ async function readBridgeErrorMessage(resp: Response, fallback: string): Promise
     return 'أعاد سيرفر الواتساب تحويلاً (Redirect) غير مسموح به. تأكد من إدخال الرابط المباشر النهائي للسيرفر.';
   }
   const text = await resp.text().catch(() => '');
-  if (!text) return `${fallback} (HTTP ${resp.status})`;
+  const trimmedText = text.trim();
+  if (!trimmedText) return `${fallback} (HTTP ${resp.status})`;
+
   try {
-    const data = JSON.parse(text) as { error?: unknown; message?: unknown };
-    const msg = typeof data.error === 'string' ? data.error : typeof data.message === 'string' ? data.message : '';
-    if (msg.trim()) return msg.trim().slice(0, 300);
+    const data = JSON.parse(trimmedText) as Record<string, unknown>;
+    const parts: string[] = [];
+
+    if (typeof data.error === 'string' && data.error.trim()) {
+      parts.push(data.error.trim());
+    } else if (data.error && typeof data.error === 'object') {
+      const errObj = data.error as Record<string, unknown>;
+      if (typeof errObj.message === 'string' && errObj.message.trim()) {
+        parts.push(errObj.message.trim());
+      }
+    }
+
+    if (typeof data.message === 'string' && data.message.trim() && !parts.includes(data.message.trim())) {
+      parts.push(data.message.trim());
+    }
+    if (typeof data.detail === 'string' && data.detail.trim() && !parts.includes(data.detail.trim())) {
+      parts.push(data.detail.trim());
+    }
+    if (typeof data.details === 'string' && data.details.trim() && !parts.includes(data.details.trim())) {
+      parts.push(data.details.trim());
+    }
+    if (typeof data.reason === 'string' && data.reason.trim() && !parts.includes(data.reason.trim())) {
+      parts.push(data.reason.trim());
+    }
+    if (typeof data.msg === 'string' && data.msg.trim() && !parts.includes(data.msg.trim())) {
+      parts.push(data.msg.trim());
+    }
+    if (Array.isArray(data.errors) && data.errors.length > 0) {
+      const listMsgs = data.errors
+        .map((item) => {
+          if (typeof item === 'string') return item.trim();
+          if (item && typeof item === 'object' && typeof (item as { message?: unknown }).message === 'string') {
+            return String((item as { message: string }).message).trim();
+          }
+          return '';
+        })
+        .filter(Boolean);
+      if (listMsgs.length > 0) {
+        parts.push(listMsgs.slice(0, 3).join(' | '));
+      }
+    }
+
+    if (parts.length > 0) {
+      return `${parts.join(' — ')} (HTTP ${resp.status})`.slice(0, 500);
+    }
   } catch {
-    // plain text fallback
+    // Plain text response from bridge server
+    const snippet = trimmedText.replace(/\s+/g, ' ').slice(0, 300);
+    if (snippet && !snippet.startsWith('<!') && !snippet.startsWith('<html')) {
+      return `${snippet} (HTTP ${resp.status})`;
+    }
   }
   return `${fallback} (HTTP ${resp.status})`;
 }
@@ -464,8 +511,20 @@ export async function sendWhatsappBulkParents(params: {
       failedCount: params.reports.length,
     };
   }
-  if (params.reports.length === 0) {
-    return { ok: true, sentCount: 0, failedCount: 0 };
+  const validReports = params.reports
+    .map((r) => ({
+      phone: normalizeBridgeParentPhone(r.phone),
+      message: String(r.message || '').trim(),
+    }))
+    .filter((r) => r.phone.length > 0 && r.message.length > 0);
+
+  if (validReports.length === 0) {
+    return {
+      ok: false,
+      error: NO_VALID_PARENT_PHONES_MESSAGE,
+      sentCount: 0,
+      failedCount: 0,
+    };
   }
 
   try {
@@ -475,10 +534,7 @@ export async function sendWhatsappBulkParents(params: {
         method: 'POST',
         headers: buildBridgeHeaders(apiSecret, true),
         body: JSON.stringify({
-          reports: params.reports.map((r) => ({
-            phone: r.phone,
-            message: r.message,
-          })),
+          reports: validReports,
         }),
       },
       45_000
@@ -488,13 +544,13 @@ export async function sendWhatsappBulkParents(params: {
       const errMsg = await readBridgeErrorMessage(resp, 'فشل إرسال التقارير الأسبوعية لأولياء الأمور');
       await logMessagingMessage({
         jobType: 'whatsapp_weekly_parent_report',
-        recipient: `bulk:${params.reports.length}`,
-        recipientName: `إرسال جماعي لعدد ${params.reports.length} ولي أمر`,
-        messageBody: params.reports[0]?.message || '',
+        recipient: `bulk:${validReports.length}`,
+        recipientName: `إرسال جماعي لعدد ${validReports.length} ولي أمر`,
+        messageBody: validReports[0]?.message || '',
         status: 'failed',
         errorMessage: errMsg,
       }).catch(() => undefined);
-      return { ok: false, error: errMsg, sentCount: 0, failedCount: params.reports.length, status: resp.status };
+      return { ok: false, error: errMsg, sentCount: 0, failedCount: validReports.length, status: resp.status };
     }
 
     const body = (await resp.json().catch(() => ({}))) as {
@@ -514,15 +570,15 @@ export async function sendWhatsappBulkParents(params: {
         ? Math.max(0, body.sentCount)
         : typeof body.sent === 'number'
         ? Math.max(0, body.sent)
-        : Math.max(0, params.reports.length - failedCount);
+        : Math.max(0, validReports.length - failedCount);
 
     await logMessagingMessage({
       jobType: 'whatsapp_weekly_parent_report',
-      recipient: `bulk:${params.reports.length}`,
-      recipientName: `إرسال جماعي لأولياء الأمور (${sentCount}/${params.reports.length})`,
-      messageBody: params.reports[0]?.message || '',
+      recipient: `bulk:${validReports.length}`,
+      recipientName: `إرسال جماعي لأولياء الأمور (${sentCount}/${validReports.length})`,
+      messageBody: validReports[0]?.message || '',
       status: sentCount > 0 || failedCount === 0 ? 'sent' : 'failed',
-      errorMessage: failedCount > 0 ? `تعذر إرسال ${failedCount} تقرير من أصل ${params.reports.length}.` : null,
+      errorMessage: failedCount > 0 ? `تعذر إرسال ${failedCount} تقرير من أصل ${validReports.length}.` : null,
     }).catch(() => undefined);
 
     if (params.actorLabel) {
@@ -533,7 +589,7 @@ export async function sendWhatsappBulkParents(params: {
         action: 'whatsapp_weekly_bulk_sent',
         targetType: 'whatsapp_settings',
         targetId: 1,
-        details: `تم إرسال ${sentCount} من ${params.reports.length} تقرير أسبوعي عبر واتساب.`,
+        details: `تم إرسال ${sentCount} من ${validReports.length} تقرير أسبوعي عبر واتساب.`,
       }).catch(() => undefined);
     }
 
@@ -743,11 +799,46 @@ export async function sendWhatsappDailyAbsenceReport(options?: {
   };
 }
 
-function getBestParentPhone(student: { parent_whatsapp?: string | null; phone?: string | null }): string {
-  const parentWa = normalizePhoneForMatch(String(student.parent_whatsapp || ''));
-  if (parentWa.length >= 10) return parentWa;
-  const studentPhone = normalizePhoneForMatch(String(student.phone || ''));
-  if (studentPhone.length >= 10) return studentPhone;
+export const NO_VALID_PARENT_PHONES_MESSAGE =
+  'لا يوجد طلاب مسجل لهم أرقام هواتف أولياء أمور صالحة';
+
+export function normalizeBridgeParentPhone(raw: unknown): string {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  const unified = normalizeUnifiedParentPhone(str);
+  // Egyptian mobile numbers formatted cleanly as 11 digits starting with 01 (e.g., 01012345678)
+  if (/^01[0125]\d{8}$/.test(unified)) {
+    return unified;
+  }
+  // Reject malformed Egyptian numbers starting with 01 that don't match 11 digits / valid prefix
+  if (unified.startsWith('01')) {
+    return '';
+  }
+  // Allow valid non-Egyptian international phone numbers (10-15 digits) without prefixes/symbols
+  if (/^\d{10,15}$/.test(unified)) {
+    return unified;
+  }
+  return '';
+}
+
+function getBestParentPhone(student: {
+  parent_phone?: string | null;
+  parentPhone?: string | null;
+  parent_whatsapp?: string | null;
+  guardian_phone?: string | null;
+  phone?: string | null;
+}): string {
+  const candidates = [
+    student.parent_phone,
+    student.parentPhone,
+    student.parent_whatsapp,
+    student.guardian_phone,
+    student.phone,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeBridgeParentPhone(candidate);
+    if (normalized) return normalized;
+  }
   return '';
 }
 
@@ -857,8 +948,8 @@ export async function sendWhatsappWeeklyReportsToParents(options?: {
     return {
       executed: false,
       skippedReason: options?.onlyStudentId
-        ? 'لا يوجد رقم هاتف مسجل لولي أمر هذا الطالب.'
-        : 'لا يوجد طلاب بأرقام هواتف صالحة لأولياء الأمور حالياً.',
+        ? 'لا يوجد رقم هاتف صالح مسجل لولي أمر هذا الطالب.'
+        : NO_VALID_PARENT_PHONES_MESSAGE,
       weekKey,
       totalWithPhone: 0,
       sentCount: 0,

@@ -485,7 +485,7 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
         setError(
           firstErr
             ? `${firstErr.studentName}: ${firstErr.error}`
-            : r.skippedReason || 'لا يوجد طلاب بأرقام هواتف صالحة لأولياء الأمور.'
+            : r.skippedReason || 'لا يوجد طلاب مسجل لهم أرقام هواتف أولياء أمور صالحة'
         );
       } else {
         setNotice(
