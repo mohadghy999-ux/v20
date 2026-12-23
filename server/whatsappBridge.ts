@@ -384,13 +384,24 @@ export async function fetchWhatsappGroups(options?: {
         : 'تعذر جلب جروبات الواتساب من السيرفر.';
     throw new Error(bridgeErr);
   }
-  const rawList = Array.isArray(rawData)
-    ? rawData
-    : rawData && typeof rawData === 'object' && Array.isArray((rawData as { groups?: unknown[] }).groups)
-    ? (rawData as { groups: unknown[] }).groups
-    : rawData && typeof rawData === 'object' && Array.isArray((rawData as { data?: unknown[] }).data)
-    ? (rawData as { data: unknown[] }).data
-    : [];
+  const extractRawEntries = (payload: unknown): unknown[] => {
+    if (Array.isArray(payload)) return payload;
+    if (!payload || typeof payload !== 'object') return [];
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.groups)) return obj.groups;
+    if (Array.isArray(obj.data)) return obj.data;
+    const candidateMap =
+      obj.groups && typeof obj.groups === 'object' && !Array.isArray(obj.groups)
+        ? (obj.groups as Record<string, unknown>)
+        : obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+        ? (obj.data as Record<string, unknown>)
+        : obj;
+    return Object.entries(candidateMap)
+      .filter(([key, val]) => Boolean(val && typeof val === 'object') && (key.includes('@g.us') || !['success', 'ok', 'error', 'message', 'connected', 'phone', 'count', 'total'].includes(key)))
+      .map(([key, val]) => ({ id: key, ...(val as Record<string, unknown>) }));
+  };
+
+  const rawList = extractRawEntries(rawData);
 
   const groups: WhatsappGroupItem[] = [];
   const seen = new Set<string>();

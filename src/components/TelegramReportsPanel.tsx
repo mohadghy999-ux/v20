@@ -12,6 +12,7 @@ import {
   Loader2,
   MessageCircle,
   RefreshCw,
+  Search,
   Send,
   Server,
   Smartphone,
@@ -95,6 +96,9 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
   const [availableGroups, setAvailableGroups] = useState<WhatsappGroupItem[]>(
     initialStatus?.cachedGroups || []
   );
+  const [groupSearch, setGroupSearch] = useState('');
+  const [groupsFetchError, setGroupsFetchError] = useState<string | null>(null);
+  const [savingGroupId, setSavingGroupId] = useState<string | null>(null);
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
 
   // Integrated WhatsApp Live Connection & Phone Pairing State
@@ -398,6 +402,7 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
   const handleFetchGroups = async () => {
     setActionLoading('fetch_groups');
     setError(null);
+    setGroupsFetchError(null);
     setNotice(null);
     try {
       const res = await apiRequest<
@@ -420,15 +425,51 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
       const list = Array.isArray(res.groups) ? res.groups : [];
       setAvailableGroups(list);
       if (list.length === 0) {
+        setGroupsFetchError('تم الاتصال بنجاح، لكن لم يُعثر على أي جروبات على هذا الرقم حالياً.');
         setNotice('تم الاتصال بسيرفر الواتساب بنجاح، لكن لم يُعثر على جروبات متاحة حالياً.');
       } else {
-        setNotice(`تم جلب ${list.length} جروب واتساب متاح ✓ — اختر الجروب المطلوب من القائمة أدناه.`);
+        setNotice(`تم جلب ${list.length} جروب من رقم الواتساب ✓ — اضغط على الجروب المطلوب لاعتماده فوراً للغياب اليومي.`);
       }
       onChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر جلب الجروبات المتاحة من سيرفر الواتساب.');
+      const msg = err instanceof Error ? err.message : 'تعذر جلب الجروبات المتاحة من سيرفر الواتساب.';
+      setGroupsFetchError(msg);
+      setError(msg);
     } finally {
       setActionLoading(null);
+    }
+  };
+
+  const handleSelectAndSaveGroup = async (group: WhatsappGroupItem) => {
+    setSavingGroupId(group.id);
+    setGroupsFetchError(null);
+    setError(null);
+    setNotice(null);
+    setWhatsappGroupId(group.id);
+    setTargetGroupName(group.name);
+    try {
+      const res = await apiRequest<WhatsappBridgeStatusPayload & { ok: boolean }>(
+        '/api/admin/whatsapp/settings',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            whatsapp_group_id: group.id,
+            target_group_name: group.name,
+            whatsapp_enabled: true,
+          }),
+        }
+      );
+      statusDataRef.current = res;
+      setStatusData(res);
+      applySettingsDraft(res);
+      setNotice(`تم تحديد وحفظ جروب الغياب اليومي: «${group.name}» بنجاح ✓`);
+      onChanged?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر حفظ الجروب المختار.';
+      setGroupsFetchError(msg);
+      setError(msg);
+    } finally {
+      setSavingGroupId(null);
     }
   };
 
@@ -983,6 +1024,136 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
             </div>
           </div>
         )}
+
+        {/* Prominent Daily Absence Group Picker */}
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-slate-900">
+                <Users className="h-4 w-4 text-sky-700 shrink-0" />
+                <span>جروب إرسال تقارير الغياب اليومي</span>
+              </div>
+              {effectiveGroupId ? (
+                <div className="text-[11px] font-bold text-emerald-800 break-words">
+                  الجروب المحدد حالياً:{' '}
+                  <span className="underline decoration-emerald-300">
+                    {targetGroupName || availableGroups.find((g) => g.id === effectiveGroupId)?.name || 'جروب واتساب'}
+                  </span>{' '}
+                  <span className="font-mono-num text-emerald-700/80 text-[10px]" dir="ltr">
+                    ({effectiveGroupId})
+                  </span>
+                </div>
+              ) : (
+                <div className="text-[11px] font-bold text-amber-800">
+                  لم يتم تحديد جروب بعد — اضغط الزر لجلب كل الجروبات الموجودة على الرقم المربوط واختيار الجروب.
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={actionLoading === 'fetch_groups' || !effectiveServerUrl}
+              onClick={() => void handleFetchGroups()}
+              className="el-btn-press inline-flex w-full sm:w-auto min-h-[42px] items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs sm:text-sm font-extrabold text-white shadow-xs hover:bg-sky-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {actionLoading === 'fetch_groups' ? (
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              ) : (
+                <RefreshCw className="h-4 w-4 shrink-0" />
+              )}
+              {actionLoading === 'fetch_groups' ? 'جاري جلب الجروبات...' : 'جلب كل جروبات الرقم'}
+            </button>
+          </div>
+
+          {groupsFetchError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">
+              {groupsFetchError}
+            </div>
+          )}
+
+          {availableGroups.length > 0 && (
+            <div className="space-y-2.5">
+              {availableGroups.length > 4 && (
+                <div className="relative">
+                  <Search className="h-4 w-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="ابحث باسم الجروب..."
+                    value={groupSearch}
+                    onChange={(e) => setGroupSearch(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-sky-200 bg-white pr-9 pl-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto overscroll-contain pl-0.5">
+                {availableGroups
+                  .filter((g) => {
+                    const q = groupSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return g.name.toLowerCase().includes(q) || g.id.toLowerCase().includes(q);
+                  })
+                  .map((g) => {
+                    const isSelected = effectiveGroupId === g.id || whatsappGroupId.trim() === g.id;
+                    const isSaving = savingGroupId === g.id;
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        disabled={Boolean(savingGroupId)}
+                        onClick={() => void handleSelectAndSaveGroup(g)}
+                        className={`flex items-center justify-between gap-2.5 rounded-xl border p-3 text-right transition cursor-pointer disabled:opacity-60 ${
+                          isSelected
+                            ? 'border-emerald-500 bg-emerald-50/90 shadow-2xs'
+                            : 'border-slate-200 bg-white hover:border-sky-300 hover:bg-sky-50/50'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-extrabold text-slate-900 truncate">
+                            {g.name}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                            {typeof g.participantsCount === 'number' && (
+                              <span className="font-bold text-slate-600">
+                                {g.participantsCount} عضو
+                              </span>
+                            )}
+                            <span className="font-mono-num truncate max-w-[170px]" dir="ltr">
+                              {g.id}
+                            </span>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-extrabold whitespace-nowrap ${
+                            isSelected
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-sky-50 text-sky-800 border border-sky-200'
+                          }`}
+                        >
+                          {isSaving ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : isSelected ? (
+                            <Check className="h-3 w-3" />
+                          ) : null}
+                          {isSaving ? 'جاري الحفظ...' : isSelected ? 'محدد ✓' : 'اختيار'}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+              {groupSearch.trim() &&
+                availableGroups.filter(
+                  (g) =>
+                    g.name.toLowerCase().includes(groupSearch.trim().toLowerCase()) ||
+                    g.id.toLowerCase().includes(groupSearch.trim().toLowerCase())
+                ).length === 0 && (
+                  <div className="text-center text-xs font-bold text-slate-500 py-2">
+                    لا يوجد جروب يطابق البحث «{groupSearch}».
+                  </div>
+                )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Step 1: WhatsApp Bridge Server & Group Settings */}
@@ -1109,19 +1280,26 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
             {availableGroups.length > 0 && (
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-extrabold text-emerald-950">
-                  اختر جروب الواتساب من القائمة ({availableGroups.length} جروب):
+                  اختر جروب الواتساب من القائمة ({availableGroups.length} جروب — يُحفظ فوراً عند الاختيار):
                 </label>
                 <select
                   value={whatsappGroupId}
                   onChange={(e) => {
                     const selectedId = e.target.value;
-                    setWhatsappGroupId(selectedId);
+                    if (!selectedId) {
+                      setWhatsappGroupId('');
+                      return;
+                    }
                     const found = availableGroups.find((g) => g.id === selectedId);
-                    if (found) setTargetGroupName(found.name);
+                    if (found) {
+                      void handleSelectAndSaveGroup(found);
+                    } else {
+                      setWhatsappGroupId(selectedId);
+                    }
                   }}
                   className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 focus:border-emerald-600 focus:outline-none"
                 >
-                  <option value="">-- اختر جروباً لتعبئة المعرف تلقائياً --</option>
+                  <option value="">-- اختر جروباً لتعبئة المعرف وحفظه تلقائياً --</option>
                   {availableGroups.map((g) => (
                     <option key={g.id} value={g.id}>
                       {g.name}
