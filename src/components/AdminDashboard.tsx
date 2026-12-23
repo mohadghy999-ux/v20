@@ -1131,21 +1131,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         lateDeductionApplied?: boolean;
         alreadyLateDeducted?: boolean;
         lateReversalApplied?: boolean;
-        parentTelegramAlert?: { sent: boolean; skippedReason?: string; error?: string };
       }>('/api/admin/attendance', {
         method: 'POST',
         body: JSON.stringify(attForm),
       });
       const absPts = res.absencePointsDeducted ?? 20;
-      const parentTgNote = res.parentTelegramAlert?.sent
-        ? ' وتم إرسال رسالة الغياب لولي الأمر على تليجرام.'
-        : res.parentTelegramAlert?.skippedReason
-        ? ` (ملاحظة تليجرام: ${res.parentTelegramAlert.skippedReason})`
-        : res.parentTelegramAlert?.error
-        ? ` (تعذر إرسال إشعار تليجرام: ${res.parentTelegramAlert.error})`
-        : '';
       if (res.deductionApplied) {
-        showSuccess(`تم تسجيل الغياب المؤكد وخصم ${absPts} نقطة في دفتر النقاط.${parentTgNote}`);
+        showSuccess(`تم تسجيل الغياب المؤكد وخصم ${absPts} نقطة في دفتر النقاط.`);
       } else if (res.alreadyDeducted) {
         showSuccess('الطالب مسجل غائب بالفعل لهذا التاريخ — لم يتم تكرار خصم النقاط.');
       } else if (res.lateDeductionApplied) {
@@ -1181,7 +1173,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         lateDeductionApplied?: boolean;
         alreadyLateDeducted?: boolean;
         lateReversalApplied?: boolean;
-        parentTelegramAlert?: { sent: boolean; skippedReason?: string; error?: string };
       }>('/api/admin/attendance', {
         method: 'POST',
         body: JSON.stringify({
@@ -1198,15 +1189,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }),
       });
       const absPts = res.absencePointsDeducted ?? 20;
-      const parentTgNote = res.parentTelegramAlert?.sent
-        ? ' وتم إرسال رسالة الغياب لولي الأمر على تليجرام.'
-        : res.parentTelegramAlert?.skippedReason
-        ? ` (ملاحظة تليجرام: ${res.parentTelegramAlert.skippedReason})`
-        : res.parentTelegramAlert?.error
-        ? ` (تعذر إرسال إشعار تليجرام: ${res.parentTelegramAlert.error})`
-        : '';
       if (res.deductionApplied) {
-        showSuccess(`تم تسجيل غياب الطالب وخصم ${absPts} نقطة.${parentTgNote}`);
+        showSuccess(`تم تسجيل غياب الطالب وخصم ${absPts} نقطة.`);
       } else if (res.alreadyDeducted) {
         showSuccess('الطالب مسجل غائب بالفعل اليوم — لم يتكرر الخصم.');
       } else if (res.lateDeductionApplied) {
@@ -2963,15 +2947,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                         </div>
                                         <div className="text-[11px] text-slate-400 font-mono-num" dir="ltr">
                                           {st.student_code} · {st.username}
-                                        </div>
-                                        <div className="mt-0.5 text-[11px] font-medium">
-                                          {st.telegram_chat_id ? (
-                                            <span className="text-[#0077A8]">
-                                              تليجرام مربوط{st.telegram_username ? ` (${st.telegram_username})` : ' ✓'}
-                                            </span>
-                                          ) : (
-                                            <span className="text-amber-700">تليجرام غير مربوط بعد</span>
-                                          )}
                                         </div>
                                         <div className="mt-0.5 text-[11px] font-medium">
                                           {Number(st.active_session_count || 0) > 0 ? (
@@ -6600,11 +6575,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
-            {notifForm.targetType !== 'student' && (
-              <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[11px] font-semibold text-sky-900">
-                سيتم إرسال هذا التنبيه العام تلقائياً إلى جروب التليجرام المربوط إذا كان البوت مفعلاً.
-              </div>
-            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"

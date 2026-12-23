@@ -94,7 +94,7 @@ const ADMIN_SIDEBAR_TABS: Array<{ key: TourSceneKey; label: string }> = [
   { key: 'points_rewards', label: 'النقاط والمكافآت' },
   { key: 'quran_recitation_49', label: 'تلاوة 49 قارئاً' },
   { key: 'ai_voice_control', label: 'المساعد الذكي AI' },
-  { key: 'leaderboard_telegram', label: 'لوحة الشرف وتليجرام' },
+  { key: 'leaderboard_telegram', label: 'لوحة الشرف وواتساب' },
   { key: 'community_support_team', label: 'الدعم والأمان والفريق' },
 ];
 
@@ -1793,8 +1793,7 @@ function drawMockPlatformUI(
       lbBox.y + 247
     );
 
-    // Left Card: Telegram Personal Link, Group Join & Instant/Weekly Reports
-    drawCardBox(ctx, wsX, wsY, halfW, wsH, 'الربط مع تليجرام وتقارير أولياء الأمور');
+    drawCardBox(ctx, wsX, wsY, halfW, wsH, 'الربط مع واتساب وتقارير أولياء الأمور');
 
     const tgPersonalBox: HitBox = { x: wsX + 16, y: wsY + 46, w: halfW - 32, h: 66 };
     hitBoxes.btn_tg_personal_link = tgPersonalBox;
@@ -1807,7 +1806,7 @@ function drawMockPlatformUI(
     drawButtonElement(
       ctx,
       { x: tgPersonalBox.x + 12, y: tgPersonalBox.y + 13, w: tgPersonalBox.w - 24, h: 40 },
-      isActivated('btn_tg_personal_link') ? '✓ تم فتح رابط ربط ولي الأمر بالبوت الشخصي' : '✈ ربط بوت تليجرام الشخصي لولي الأمر والطالب',
+      isActivated('btn_tg_personal_link') ? '✓ تم التحقق من اتصال واتساب المكتب' : '💬 ربط واتساب المكتب لتقارير أولياء الأمور',
       {
         fill: '#0284C7',
         font: '700 11.5px Cairo, sans-serif',
@@ -1821,7 +1820,7 @@ function drawMockPlatformUI(
     drawButtonElement(
       ctx,
       tgGroupBox,
-      isActivated('btn_tg_group_join') ? '✓ انضمام لجروب تليجرام الرسمي للمنصة' : '📣 الانضمام لقناة وجروب المنصة على تليجرام',
+      isActivated('btn_tg_group_join') ? '✓ تم تحديد جروب واتساب الرسمي للمنصة' : '📣 تقارير الغياب اليومي على جروب واتساب المنصة',
       {
         fill: '#ECFDF5',
         textFill: '#065F46',
@@ -1847,7 +1846,7 @@ function drawMockPlatformUI(
     drawButtonElement(
       ctx,
       { x: tgReportBox.x + 14, y: tgReportBox.y + 52, w: tgReportBox.w - 28, h: 42 },
-      isActivated('btn_tg_send_report') ? 'تم إرسال ملخص الأداء على تليجرام الآن ✓' : '📤 إرسال التقرير الفوري / اختبار الإرسال الأسبوعي',
+      isActivated('btn_tg_send_report') ? 'تم إرسال ملخص الأداء على واتساب الآن ✓' : '📤 إرسال التقرير الفوري / اختبار الإرسال الأسبوعي',
       {
         fill: isActivated('btn_tg_send_report') ? '#059669' : '#065F46',
         font: '700 11.5px Cairo, sans-serif',

@@ -5,11 +5,13 @@ import { apiRequest } from '../lib/api';
 interface ChangePasswordCardProps {
   onSuccess?: (message: string) => void;
   className?: string;
+  requireCurrentPassword?: boolean;
 }
 
 export const ChangePasswordCard: React.FC<ChangePasswordCardProps> = ({
   onSuccess,
   className = '',
+  requireCurrentPassword = true,
 }) => {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -26,7 +28,7 @@ export const ChangePasswordCard: React.FC<ChangePasswordCardProps> = ({
     setLocalError(null);
     setLocalSuccess(null);
 
-    if (!currentPassword) {
+    if (requireCurrentPassword && !currentPassword) {
       setLocalError('يرجى إدخال كلمة المرور الحالية.');
       return;
     }
@@ -38,20 +40,19 @@ export const ChangePasswordCard: React.FC<ChangePasswordCardProps> = ({
       setLocalError('كلمة المرور الجديدة وتأكيدها غير متطابقتين.');
       return;
     }
-    if (newPassword === currentPassword) {
+    if (requireCurrentPassword && newPassword === currentPassword) {
       setLocalError('كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية.');
       return;
     }
 
     setSaving(true);
     try {
+      const payload = requireCurrentPassword
+        ? { currentPassword, newPassword, confirmPassword }
+        : { newPassword, confirmPassword };
       const res = await apiRequest<{ ok: boolean; message?: string }>('/api/account/password', {
         method: 'POST',
-        body: JSON.stringify({
-          currentPassword,
-          newPassword,
-          confirmPassword,
-        }),
+        body: JSON.stringify(payload),
       });
       const msg = res.message || 'تم تغيير كلمة المرور بنجاح.';
       setCurrentPassword('');
@@ -78,7 +79,9 @@ export const ChangePasswordCard: React.FC<ChangePasswordCardProps> = ({
         <div>
           <h2 className="text-base font-extrabold text-slate-900">تغيير كلمة المرور</h2>
           <p className="text-xs text-slate-500">
-            أدخل كلمة المرور الحالية ثم اختر كلمة مرور جديدة (6 أحرف على الأقل).
+            {requireCurrentPassword
+              ? 'أدخل كلمة المرور الحالية ثم اختر كلمة مرور جديدة (6 أحرف على الأقل).'
+              : 'اختر كلمة مرور جديدة لحسابك مباشرة بدون الحاجة لكتابة كلمة المرور القديمة (6 أحرف على الأقل).'}
           </p>
         </div>
       </div>
@@ -98,29 +101,31 @@ export const ChangePasswordCard: React.FC<ChangePasswordCardProps> = ({
       )}
 
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-        <div className="sm:col-span-2">
-          <label className="block text-xs font-bold text-slate-700 mb-1">كلمة المرور الحالية</label>
-          <div className="relative">
-            <input
-              type={showCurrent ? 'text' : 'password'}
-              required
-              dir="ltr"
-              autoComplete="current-password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 pl-10 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => setShowCurrent((prev) => !prev)}
-              className="absolute inset-y-0 left-0 flex items-center px-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-              aria-label={showCurrent ? 'إخفاء كلمة المرور الحالية' : 'إظهار كلمة المرور الحالية'}
-            >
-              {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
+        {requireCurrentPassword && (
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-bold text-slate-700 mb-1">كلمة المرور الحالية</label>
+            <div className="relative">
+              <input
+                type={showCurrent ? 'text' : 'password'}
+                required
+                dir="ltr"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 pl-10 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCurrent((prev) => !prev)}
+                className="absolute inset-y-0 left-0 flex items-center px-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                aria-label={showCurrent ? 'إخفاء كلمة المرور الحالية' : 'إظهار كلمة المرور الحالية'}
+              >
+                {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1">كلمة المرور الجديدة</label>

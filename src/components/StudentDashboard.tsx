@@ -6,14 +6,11 @@ import {
   Bell,
   BookOpen,
   CalendarCheck,
-  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   Coins,
-  Copy,
   Crown,
-  ExternalLink,
   Film,
   Flame,
   Gift,
@@ -21,7 +18,6 @@ import {
   LifeBuoy,
   LogOut,
   Menu,
-  Send,
   ShieldAlert,
   Sparkles,
   Target,
@@ -283,12 +279,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     groupId: '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
-  const [sendingTelegramReportNow, setSendingTelegramReportNow] = useState(false);
 
   // Account Switcher & Rewards Interactive State
   const [showSwitcher, setShowSwitcher] = useState(false);
   const [showTourVideo, setShowTourVideo] = useState(false);
-  const [copiedParentLink, setCopiedParentLink] = useState(false);
   const [claimingRewardId, setClaimingRewardId] = useState<number | null>(null);
   const [cardImageIdx, setCardImageIdx] = useState<Record<number, number>>({});
   const [rewardGalleryModal, setRewardGalleryModal] = useState<{
@@ -447,18 +441,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const handleMarkNotificationsRead = async () => {
     await apiRequest('/api/admin/notifications/read-all', { method: 'POST' }).catch(() => undefined);
     await loadDashboard();
-  };
-
-  const handleSendMyTelegramReportNow = async () => {
-    setSendingTelegramReportNow(true);
-    try {
-      await apiRequest<{ ok: boolean }>('/api/student/send-telegram-report', { method: 'POST' });
-      setToast('تم إرسال تقريرك التفصيلي المحدّث على تليجرام الآن!');
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : 'تعذر إرسال التقرير على تليجرام حالياً.');
-    } finally {
-      setSendingTelegramReportNow(false);
-    }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -661,15 +643,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               <Film className="h-3.5 w-3.5 shrink-0" />
               فيديو الشرح
             </button>
-            <a
-              href={data?.telegram?.groupInviteUrl || 'https://t.me/+HDiZSQu9EAdkYTZk'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex max-w-full items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white whitespace-nowrap"
-            >
-              <Send className="h-3 w-3 shrink-0" />
-              جروب التليجرام
-            </a>
             {!isImpersonated && (
               <button
                 type="button"
@@ -762,18 +735,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-4">
             <div className="flex justify-center">
               <PWAInstallButton />
-            </div>
-
-            <div className="flex justify-center">
-              <a
-                href={data?.telegram?.groupInviteUrl || 'https://t.me/+HDiZSQu9EAdkYTZk'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-extrabold text-emerald-800 transition hover:bg-emerald-100 whitespace-nowrap"
-              >
-                <Send className="h-3 w-3 text-emerald-700" />
-                دخول جروب التليجرام
-              </a>
             </div>
 
             {!isImpersonated && (
@@ -964,62 +925,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         <span className="rounded-xl bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900">
                           لا يوجد تسميع اليوم
                         </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {!data.student.telegram_chat_id && data.telegram?.configured && (
-                    <div className="rounded-3xl border border-sky-200 bg-gradient-to-l from-[#E0F2FE] to-white p-5 shadow-xs space-y-3">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900">
-                            حساب ولي الأمر غير مربوط بتليجرام بعد
-                          </div>
-                          <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                            اربط تليجرام ولي الأمر الآن لاستلام التقارير الأسبوعية تلقائياً
-                          </h2>
-                          <p className="text-xs text-slate-600 leading-relaxed">
-                            افتح الرابط التالي من هاتف ولي الأمر واضغط <strong>بدء (Start)</strong> للربط الفوري، أو أرسل الرابط لولي الأمر عبر واتساب.
-                            {data.student.phone ? (
-                              <>
-                                {' '}رقم ولي الأمر المسجل:{' '}
-                                <span className="font-mono-num font-bold text-slate-900" dir="ltr">
-                                  {data.student.phone}
-                                </span>
-                              </>
-                            ) : (
-                              ' تأكد من إدخال رقم هاتف ولي الأمر في تبويب «حسابي».'
-                            )}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <a
-                            href={data.telegram.personalConnectUrl || data.telegram.connectUrl || 'https://t.me/OmaraQuranBot'}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#229ED9] px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-[#1C88BC] whitespace-nowrap"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                            ربط تليجرام الآن
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const link =
-                                data.telegram?.personalConnectUrl ||
-                                data.telegram?.connectUrl ||
-                                'https://t.me/OmaraQuranBot';
-                              void navigator.clipboard?.writeText(link);
-                              setCopiedParentLink(true);
-                              setToast('تم نسخ رابط الربط المباشر لولي الأمر — أرسله على واتساب ليضغط عليه ويضغط Start.');
-                              window.setTimeout(() => setCopiedParentLink(false), 2500);
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-extrabold text-[#0077A8] hover:bg-sky-50 cursor-pointer whitespace-nowrap"
-                          >
-                            {copiedParentLink ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : <Copy className="h-3.5 w-3.5" />}
-                            {copiedParentLink ? 'تم النسخ' : 'نسخ رابط الربط لولي الأمر'}
-                          </button>
-                        </div>
                       </div>
                     </div>
                   )}
@@ -2140,21 +2045,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       >
                         {savingProfile ? 'جاري الحفظ...' : 'حفظ التعديلات'}
                       </button>
-                      {data.student.telegram_chat_id && (
-                        <button
-                          type="button"
-                          disabled={sendingTelegramReportNow}
-                          onClick={handleSendMyTelegramReportNow}
-                          className="inline-flex max-w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer whitespace-normal sm:whitespace-nowrap text-center"
-                        >
-                          <Send className="h-3.5 w-3.5 shrink-0" />
-                          {sendingTelegramReportNow ? 'جاري إرسال التقرير...' : 'إرسال التقرير التفصيلي على تليجرام الآن'}
-                        </button>
-                      )}
                     </div>
                   </form>
 
-                  <ChangePasswordCard onSuccess={(msg) => setToast(msg)} />
+                  <ChangePasswordCard
+                    requireCurrentPassword={false}
+                    onSuccess={(msg) => setToast(msg)}
+                  />
                 </div>
               )}
             </div>

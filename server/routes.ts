@@ -66,24 +66,9 @@ import {
 } from './reports.ts';
 import {
   DEFAULT_TELEGRAM_GROUP_CHAT_ID,
-  checkAndHealTelegramConnection,
-  configureTelegramBotAndWebhook,
-  createStudentTelegramStartToken,
-  getEffectiveTelegramBotToken,
-  getEffectiveTelegramGroupChatId,
   getTelegramStatusPayload,
-  handleTelegramWebhookUpdate,
   isValidTelegramInviteLink,
-  resolveTelegramGroupInviteLink,
-  runScheduledTelegramCron,
-  sendTelegramDailyAbsenceReports,
-  sendTelegramGroupNotification,
-  sendTelegramMessage,
-  sendTelegramParentAbsenceAlert,
-  sendTelegramWeeklyReportsToParents,
-  testSendToTelegramGroup,
   validateTelegramChatIdFormat,
-  verifyTelegramWebhookSecret,
 } from './telegram.ts';
 import {
   checkWhatsappConnectionStatus,
@@ -813,35 +798,8 @@ export function registerRoutes(app: Express): void {
 
   app.post(
     '/api/telegram/webhook',
-    ah(async (req, res) => {
-      const secretHeader =
-        typeof req.headers['x-telegram-bot-api-secret-token'] === 'string'
-          ? req.headers['x-telegram-bot-api-secret-token']
-          : undefined;
-      const valid = await verifyTelegramWebhookSecret(secretHeader);
-      if (!valid) {
-        await logTechnical(
-          'warn',
-          'telegram_webhook_auth',
-          'رفض طلب Webhook لتليجرام بسبب عدم تطابق رمز الأمان',
-          secretHeader ? 'secret_mismatch' : 'missing_secret_header'
-        ).catch(() => undefined);
-        res.status(401).json({ ok: false, error: 'Unauthorized Telegram webhook request.' });
-        return;
-      }
-
-      try {
-        await handleTelegramWebhookUpdate(req.body);
-      } catch (err) {
-        console.error('Telegram webhook processing error:', err);
-        await logTechnical(
-          'error',
-          'telegram_webhook',
-          'خطأ أثناء معالجة رسالة بوت تليجرام',
-          err instanceof Error ? err.message : String(err)
-        ).catch(() => undefined);
-      }
-      res.json({ ok: true });
+    ah(async (_req, res) => {
+      res.status(410).json({ ok: false, error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -850,22 +808,20 @@ export function registerRoutes(app: Express): void {
     authenticate,
     requireRoles('sheikh', 'team', 'teacher'),
     ah(async (req: AuthenticatedRequest, res) => {
-      const originUrl = getRequestOriginUrl(req);
       try {
         const autoAbsence = await runAutoAbsenceJob({ forceRun: false });
-        const telegram = await runScheduledTelegramCron({ originUrl });
-        const canViewTg = req.auth!.role === 'sheikh' || req.auth!.role === 'team';
+        const whatsapp = await runScheduledWhatsappCron();
         res.json({
           ok: true,
           timestamp: new Date().toISOString(),
           autoAbsence,
-          telegram,
-          ...(canViewTg ? await getTelegramStatusPayload({ originUrl, checkConnection: false }) : {}),
+          whatsapp,
+          telegram: null,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'تعذر تشغيل فحص الجدولة التلقائية.';
-        console.error('Telegram cron-tick error:', err);
-        await logTechnical('error', 'telegram_cron_tick', 'خطأ أثناء فحص الجدولة التلقائية', msg).catch(
+        console.error('Cron-tick error:', err);
+        await logTechnical('error', 'whatsapp_cron_tick', 'خطأ أثناء فحص الجدولة التلقائية', msg).catch(
           () => undefined
         );
         res.status(500).json({ error: msg });
@@ -2268,16 +2224,7 @@ export function registerRoutes(app: Express): void {
         db.get<{ ai_enabled: number; academy_name: string; rewards_challenge_end_at: string | null }>(
           'SELECT ai_enabled, academy_name, rewards_challenge_end_at FROM platform_settings WHERE id = 1'
         ),
-        (async () => {
-          const msgSettings = await getMessagingSettings();
-          const telegramGroupChatId = getEffectiveTelegramGroupChatId(msgSettings);
-          const groupInviteResult = await resolveTelegramGroupInviteLink(msgSettings).catch(() => ({
-            inviteUrl: null,
-            groupChatId: telegramGroupChatId,
-            source: 'unavailable' as const,
-          }));
-          return { msgSettings, telegramGroupChatId, groupInviteResult };
-        })(),
+        Promise.resolve({ msgSettings: null, telegramGroupChatId: '', groupInviteResult: { inviteUrl: null, groupChatId: '', source: 'disabled' as const } }),
         getStudentPointsSummary(targetStudentId),
         db.all(
           `SELECT * FROM memorization_records WHERE student_id = ? ORDER BY recorded_date DESC, id DESC`,
@@ -2471,14 +2418,7 @@ export function registerRoutes(app: Express): void {
         };
       });
 
-      const { msgSettings, telegramGroupChatId, groupInviteResult } = telegramContext;
-      const botToken = getEffectiveTelegramBotToken(msgSettings);
-      const botUsername = (msgSettings.telegram_bot_username || '').trim();
-      const telegramConnectUrl = botUsername ? `https://t.me/${botUsername}` : 'https://t.me';
-
-      const personalConnectUrl = botUsername
-        ? `https://t.me/${botUsername}?start=${createStudentTelegramStartToken(targetStudentId)}`
-        : null;
+      void telegramContext;
 
       res.json({
         student,
@@ -2487,14 +2427,14 @@ export function registerRoutes(app: Express): void {
         activeChallenge: displayChallenge,
         previousChallenges,
         telegram: {
-          configured: Boolean(botToken && botUsername),
-          enabled: Boolean(msgSettings.telegram_enabled),
-          botUsername: botUsername || null,
-          botLink: botUsername ? `https://t.me/${botUsername}` : 'https://t.me',
-          connectUrl: telegramConnectUrl,
-          personalConnectUrl,
-          groupChatId: telegramGroupChatId || DEFAULT_TELEGRAM_GROUP_CHAT_ID,
-          groupInviteUrl: groupInviteResult.inviteUrl || null,
+          configured: false,
+          enabled: false,
+          botUsername: null,
+          botLink: '',
+          connectUrl: '',
+          personalConnectUrl: null,
+          groupChatId: '',
+          groupInviteUrl: null,
         },
         points,
         memorization,
@@ -2515,33 +2455,8 @@ export function registerRoutes(app: Express): void {
     '/api/student/send-telegram-report',
     authenticate,
     requireRoles('student', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      const targetStudentId =
-        req.auth!.role === 'student'
-          ? req.auth!.userId!
-          : req.auth!.impersonation?.studentId;
-
-      if (!targetStudentId) {
-        res.status(403).json({ error: 'لم يتم تحديد حساب الطالب.' });
-        return;
-      }
-
-      const result = await sendTelegramWeeklyReportsToParents({
-        force: true,
-        onlyStudentId: targetStudentId,
-        actorLabel: req.auth!.label,
-      });
-      if (result.sentCount === 0) {
-        res.status(400).json({
-          error:
-            result.errors[0]?.error ||
-            result.skippedReason ||
-            'يرجى ربط حساب تليجرام أولاً عبر الزر المخصص.',
-        });
-        return;
-      }
-
-      res.json({ ok: true });
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بتقارير الواتساب التلقائية.' });
     })
   );
 
@@ -2550,24 +2465,7 @@ export function registerRoutes(app: Express): void {
     authenticate,
     requireRoles('student', 'sheikh', 'team'),
     ah(async (_req: AuthenticatedRequest, res) => {
-      const resolved = await resolveTelegramGroupInviteLink(undefined, { forceRefresh: true });
-      if (!resolved.inviteUrl) {
-        res.json({
-          ok: false,
-          inviteUrl: null,
-          groupChatId: resolved.groupChatId || DEFAULT_TELEGRAM_GROUP_CHAT_ID,
-          message:
-            resolved.error ||
-            `تعذر جلب رابط الانضمام لجروب التليجرام (${resolved.groupChatId || DEFAULT_TELEGRAM_GROUP_CHAT_ID}) تلقائياً — يُرجى من الإدارة إضافة البوت كمشرف في الجروب أو وضع رابط الدعوة في إعدادات الربط والتقارير.`,
-        });
-        return;
-      }
-      res.json({
-        ok: true,
-        inviteUrl: resolved.inviteUrl,
-        groupChatId: resolved.groupChatId,
-        source: resolved.source,
-      });
+      res.status(410).json({ ok: false, error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -3470,17 +3368,11 @@ export function registerRoutes(app: Express): void {
       const todayAbsenceDeductions = roundToOneDecimal(Number(absDedRow?.s || 0));
       const todayPointsAwarded = roundToOneDecimal(Number(ptsAwardRow?.s || 0));
       const todayPointsDeducted = roundToOneDecimal(Number(ptsDedRow?.s || 0));
-      const overviewBotUsername = (msgSettingsForOverview?.telegram_bot_username || '').trim();
+      void msgSettingsForOverview;
       for (const st of students) {
         st.points_balance = roundToOneDecimal(Number(st.points_balance || 0));
         st.reward_points_balance = roundToOneDecimal(Number(st.reward_points_balance || 0));
-        const sid = Number(st.id);
-        st.telegram_connect_url =
-          overviewBotUsername && Number.isInteger(sid) && sid > 0
-            ? `https://t.me/${overviewBotUsername}?start=${createStudentTelegramStartToken(sid)}`
-            : overviewBotUsername
-            ? `https://t.me/${overviewBotUsername}`
-            : null;
+        st.telegram_connect_url = null;
       }
 
       const openSupport = Number(openSupportRow?.c || 0);
@@ -4265,27 +4157,8 @@ export function registerRoutes(app: Express): void {
           impersonationSessionId: req.auth!.impersonation?.sessionId ?? null,
         });
 
-        let parentTelegramAlert: { sent: boolean; skippedReason?: string; error?: string } | undefined;
-        if (status === 'absent' && !result.wasAlreadyAbsent) {
-          try {
-            parentTelegramAlert = await sendTelegramParentAbsenceAlert({
-              studentId: sid,
-              attendanceDate: dateStr,
-              reason: typeof reason === 'string' ? reason.trim() : undefined,
-              deductionApplied: result.deductionApplied,
-              deductionPoints: result.absencePointsDeducted,
-              recordedByLabel: req.auth!.label,
-            });
-          } catch (tgErr) {
-            parentTelegramAlert = {
-              sent: false,
-              error: tgErr instanceof Error ? tgErr.message : 'تعذر إرسال إشعار تليجرام لولي الأمر.',
-            };
-          }
-        }
-
         broadcastCommunityEvent('platform:data_changed', { reason: 'attendance_updated', studentId: sid });
-        res.json({ ...result, parentTelegramAlert });
+        res.json(result);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'تعذر حفظ سجل الحضور والغياب في قاعدة البيانات.';
         console.error('Attendance marking error:', err);
@@ -5548,28 +5421,16 @@ export function registerRoutes(app: Express): void {
         });
       }
 
-      let telegramGroupSent = false;
-      if (targetType !== 'student') {
-        const targetLabel = targetType === 'teachers' ? 'جميع المعلمين المعتمدين' : 'جميع الطلاب النشطين';
-        const tgRes = await sendTelegramGroupNotification({
-          title: title.trim(),
-          body: body.trim(),
-          targetLabel,
-          actorLabel: req.auth!.label,
-        }).catch(() => ({ sent: false }));
-        telegramGroupSent = Boolean(tgRes.sent);
-      }
-
       await logAudit({
         actorType: req.auth!.role,
         actorId: req.auth!.userId || req.auth!.teamSessionId,
         actorLabel: req.auth!.label,
         action: 'notification_broadcast',
         targetType: String(targetType || 'students'),
-        details: `${title.trim()} (المستلمون: ${recipients.length}${telegramGroupSent ? ' + جروب التليجرام' : ''})`,
+        details: `${title.trim()} (المستلمون: ${recipients.length})`,
       });
 
-      res.status(201).json({ ok: true, count: recipients.length, telegramGroupSent });
+      res.status(201).json({ ok: true, count: recipients.length, telegramGroupSent: false });
     })
   );
 
@@ -6420,9 +6281,10 @@ export function registerRoutes(app: Express): void {
 
       const userId = req.auth!.userId!;
       const role = req.auth!.role;
+      const isStudent = role === 'student';
       const { currentPassword, newPassword, confirmPassword } = req.body || {};
 
-      if (typeof currentPassword !== 'string' || currentPassword.length === 0) {
+      if (!isStudent && (typeof currentPassword !== 'string' || currentPassword.length === 0)) {
         res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية.' });
         return;
       }
@@ -6434,7 +6296,7 @@ export function registerRoutes(app: Express): void {
         res.status(400).json({ error: 'كلمة المرور الجديدة وتأكيدها غير متطابقتين.' });
         return;
       }
-      if (newPassword === currentPassword) {
+      if (!isStudent && newPassword === currentPassword) {
         res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية.' });
         return;
       }
@@ -6448,7 +6310,7 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
-      if (!verifySecret(currentPassword, existing.password_hash)) {
+      if (!isStudent && !verifySecret(currentPassword, existing.password_hash)) {
         res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
         return;
       }
@@ -7336,34 +7198,8 @@ export function registerRoutes(app: Express): void {
     '/api/admin/telegram/reconnect',
     authenticate,
     requireRoles('sheikh', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      const originUrl = getRequestOriginUrl(req);
-      try {
-        const connectionHealth = await checkAndHealTelegramConnection({
-          originUrl,
-          forceRefresh: true,
-          allowHeal: true,
-        });
-        await logAudit({
-          actorType: req.auth!.role,
-          actorId: req.auth!.userId || req.auth!.teamSessionId,
-          actorLabel: req.auth!.label,
-          action: 'telegram_reconnect_check',
-          targetType: 'telegram_settings',
-          targetId: 1,
-          details: `الوضع: ${connectionHealth.mode} | متصل: ${connectionHealth.connected ? 'نعم' : 'لا'}`,
-        });
-        const statusPayload = await getTelegramStatusPayload({ originUrl, checkConnection: false });
-        res.json({
-          ok: true,
-          ...statusPayload,
-          connectionHealth,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'تعذر فحص وإعادة تثبيت اتصال تليجرام.';
-        console.error('Telegram reconnect error:', err);
-        res.status(500).json({ error: msg });
-      }
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -7481,22 +7317,7 @@ export function registerRoutes(app: Express): void {
       now
     );
     invalidateMessagingSettingsCache();
-
-    if (!nextGroupInviteLink && nextGroupChatId) {
-      await resolveTelegramGroupInviteLink(
-        {
-          ...current,
-          telegram_group_chat_id: nextGroupChatId,
-          telegram_group_invite_link: null,
-        },
-        { forceRefresh: true }
-      ).catch(() => undefined);
-    }
-
     const originUrl = getRequestOriginUrl(req);
-    await checkAndHealTelegramConnection({ originUrl, forceRefresh: true, allowHeal: true }).catch(
-      () => undefined
-    );
 
     await logAudit({
       actorType: req.auth!.role,
@@ -7519,37 +7340,8 @@ export function registerRoutes(app: Express): void {
     '/api/admin/telegram/setup',
     authenticate,
     requireRoles('sheikh', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      const {
-        telegram_bot_token,
-        telegram_group_chat_id,
-        telegram_group_invite_link,
-        telegram_sheikh_chat_id,
-        telegram_enabled,
-      } = req.body || {};
-
-      const originUrl = getRequestOriginUrl(req);
-
-      try {
-        const result = await configureTelegramBotAndWebhook({
-          botTokenInput: typeof telegram_bot_token === 'string' ? telegram_bot_token : undefined,
-          groupChatIdInput:
-            typeof telegram_group_chat_id === 'string' ? telegram_group_chat_id : undefined,
-          groupInviteLinkInput:
-            typeof telegram_group_invite_link === 'string' ? telegram_group_invite_link : undefined,
-          sheikhChatIdInput:
-            typeof telegram_sheikh_chat_id === 'string' ? telegram_sheikh_chat_id : undefined,
-          enabled: telegram_enabled === undefined ? true : Boolean(telegram_enabled),
-          originUrl,
-          actorLabel: req.auth!.label,
-        });
-        invalidateMessagingSettingsCache();
-        res.json({ ...result, ...(await getTelegramStatusPayload({ originUrl, forceConnectionCheck: true })) });
-      } catch (err) {
-        res.status(400).json({
-          error: err instanceof Error ? err.message : 'تعذر حفظ وتفعيل بوت تليجرام.',
-        });
-      }
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -7557,24 +7349,8 @@ export function registerRoutes(app: Express): void {
     '/api/admin/telegram/test-group',
     authenticate,
     requireRoles('sheikh', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      try {
-        const result = await testSendToTelegramGroup({
-          groupChatIdInput:
-            typeof req.body?.telegram_group_chat_id === 'string'
-              ? req.body.telegram_group_chat_id
-              : undefined,
-          actorLabel: req.auth!.label,
-        });
-        res.json({
-          ...result,
-          ...(await getTelegramStatusPayload({ originUrl: getRequestOriginUrl(req), checkConnection: false })),
-        });
-      } catch (err) {
-        res.status(400).json({
-          error: err instanceof Error ? err.message : 'تعذر إرسال رسالة الاختبار إلى جروب التليجرام.',
-        });
-      }
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -7582,35 +7358,8 @@ export function registerRoutes(app: Express): void {
     '/api/admin/telegram/fetch-group-invite',
     authenticate,
     requireRoles('sheikh', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      const overrideGroupId =
-        typeof req.body?.telegram_group_chat_id === 'string'
-          ? req.body.telegram_group_chat_id.trim()
-          : undefined;
-      if (overrideGroupId && !validateTelegramChatIdFormat(overrideGroupId)) {
-        res.status(400).json({
-          error: 'صيغة معرّف جروب التليجرام غير صالحة (يجب أن يكون رقماً مثل -5257221189 أو -1001234567890).',
-        });
-        return;
-      }
-      const resolved = await resolveTelegramGroupInviteLink(undefined, {
-        forceRefresh: true,
-        groupChatIdOverride: overrideGroupId,
-      });
-      if (!resolved.inviteUrl) {
-        res.status(400).json({
-          error:
-            resolved.error ||
-            'تعذر جلب رابط الدعوة تلقائياً — تأكد من إضافة البوت كمشرف (Admin) داخل الجروب مع صلاحية دعوة المستخدمين.',
-        });
-        return;
-      }
-      res.json({
-        ok: true,
-        inviteUrl: resolved.inviteUrl,
-        groupChatId: resolved.groupChatId,
-        ...(await getTelegramStatusPayload({ originUrl: getRequestOriginUrl(req), checkConnection: false })),
-      });
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -7618,26 +7367,8 @@ export function registerRoutes(app: Express): void {
     '/api/admin/telegram/send-daily-absence',
     authenticate,
     requireRoles('sheikh', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      const originUrl = getRequestOriginUrl(req);
-      try {
-        const result = await sendTelegramDailyAbsenceReports({
-          force: true,
-          actorLabel: req.auth!.label,
-        });
-        if (!result.executed && result.skippedReason) {
-          res.status(400).json({ error: result.error || result.skippedReason });
-          return;
-        }
-        res.json({ ok: true, result, ...(await getTelegramStatusPayload({ originUrl, checkConnection: false })) });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'تعذر إرسال قائمة الغياب اليومي إلى جروب التليجرام.';
-        console.error('Telegram send-daily-absence error:', err);
-        await logTechnical('error', 'telegram_send_daily_absence', 'فشل إرسال الغياب اليومي إلى تليجرام', msg).catch(
-          () => undefined
-        );
-        res.status(500).json({ error: msg });
-      }
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -7645,33 +7376,8 @@ export function registerRoutes(app: Express): void {
     '/api/admin/telegram/send-weekly',
     authenticate,
     requireRoles('sheikh', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      const originUrl = getRequestOriginUrl(req);
-      const studentId = req.body?.studentId ? Number(req.body.studentId) : undefined;
-      try {
-        const result = await sendTelegramWeeklyReportsToParents({
-          force: true,
-          onlyStudentId: studentId,
-          actorLabel: req.auth!.label,
-        });
-        if (studentId && result.sentCount === 0) {
-          res.status(400).json({
-            error:
-              result.errors[0]?.error ||
-              result.skippedReason ||
-              'تعذر إرسال التقرير عبر تليجرام لولي أمر الطالب.',
-          });
-          return;
-        }
-        res.json({ ok: true, result, ...(await getTelegramStatusPayload({ originUrl, checkConnection: false })) });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'تعذر إرسال التقارير الأسبوعية عبر تليجرام.';
-        console.error('Telegram send-weekly error:', err);
-        await logTechnical('error', 'telegram_send_weekly', 'فشل إرسال التقارير الأسبوعية إلى تليجرام', msg).catch(
-          () => undefined
-        );
-        res.status(500).json({ error: msg });
-      }
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 
@@ -7703,38 +7409,8 @@ export function registerRoutes(app: Express): void {
     '/api/admin/telegram/test-message',
     authenticate,
     requireRoles('sheikh', 'team'),
-    ah(async (req: AuthenticatedRequest, res) => {
-      const { chatId, message } = req.body || {};
-      const settings = await getMessagingSettings();
-      const botToken = getEffectiveTelegramBotToken(settings);
-      if (!botToken) {
-        res.status(400).json({ error: 'يرجى حفظ وتفعيل TELEGRAM_BOT_TOKEN أولاً.' });
-        return;
-      }
-      const targetChat =
-        typeof chatId === 'string' && chatId.trim()
-          ? chatId.trim()
-          : (settings.telegram_group_chat_id || settings.telegram_sheikh_chat_id || '').trim();
-      if (!targetChat || !validateTelegramChatIdFormat(targetChat)) {
-        res.status(400).json({ error: 'يرجى تحديد معرّف محادثة تليجرام صالح.' });
-        return;
-      }
-      const sendRes = await sendTelegramMessage({
-        botToken,
-        chatId: targetChat,
-        text:
-          typeof message === 'string' && message.trim()
-            ? message.trim()
-            : 'رسالة تجريبية من بوت تليجرام لمنصة الشيخ عمارة السعدني رحمه الله.',
-      });
-      if (!sendRes.ok) {
-        res.status(400).json({ error: sendRes.error || 'فشل إرسال رسالة الاختبار على تليجرام.' });
-        return;
-      }
-      res.json({
-        ok: true,
-        ...(await getTelegramStatusPayload({ originUrl: getRequestOriginUrl(req), checkConnection: false })),
-      });
+    ah(async (_req: AuthenticatedRequest, res) => {
+      res.status(410).json({ error: 'تم إلغاء التليجرام واستبداله بنظام الواتساب.' });
     })
   );
 

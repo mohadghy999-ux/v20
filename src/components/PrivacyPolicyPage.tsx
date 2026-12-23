@@ -213,8 +213,8 @@ export const PrivacyPolicyPage: React.FC<PrivacyPolicyPageProps> = ({
               <ul className="space-y-1.5 text-xs sm:text-sm leading-6 text-slate-600 list-disc pr-5">
                 <li>رقم الهاتف أو رقم هاتف ولي الأمر للتواصل الإداري واستعادة الحساب ومتابعة الغياب.</li>
                 <li>
-                  معرّف ربط تليجرام الاختياري (عند موافقة المستخدم أو ولي الأمر على تفعيله) لإرسال
-                  تقارير الحفظ الأسبوعية وتنبيهات الغياب.
+                  رقم هاتف ولي الأمر الثاني الاختياري (إن وُجد) لإرسال تقارير الحفظ الأسبوعية
+                  وتنبيهات الغياب عبر الواتساب.
                 </li>
               </ul>
             </div>
@@ -384,8 +384,8 @@ export const PrivacyPolicyPage: React.FC<PrivacyPolicyPageProps> = ({
                 لتحفيظ القرآن الكريم، أو التواصل مع فضيلة الشيخ / مشرف الحلقة، أو فتح تذكرة عبر{' '}
                 <strong className="font-semibold text-slate-900">نظام الدعم الفني الداخلي</strong>{' '}
                 داخل المنصة، أو إرسال رسالة عبر{' '}
-                <strong className="font-semibold text-slate-900">قناة/بوت تليجرام المكتب</strong>{' '}
-                المربوط بحساب ولي الأمر.
+                <strong className="font-semibold text-slate-900">رقم واتساب المكتب المعتمد</strong>{' '}
+                للتواصل مع ولي الأمر.
               </li>
               <li>
                 <strong className="font-bold text-slate-900">تأكيد الهوية والملكية:</strong>{' '}
