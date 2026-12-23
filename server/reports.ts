@@ -99,6 +99,7 @@ export type MessagingLogJobType =
   | 'telegram_group_test'
   | 'whatsapp_daily_absence_group'
   | 'whatsapp_weekly_parent_report'
+  | 'whatsapp_parent_welcome'
   | 'whatsapp_group_test'
   | 'whatsapp_manual_test'
   | 'manual_test';
@@ -398,6 +399,7 @@ export interface WeeklyReportStudentRow {
   full_name: string;
   student_code: string;
   phone?: string | null;
+  mother_phone?: string | null;
   parent_whatsapp?: string | null;
   parent_relation: string | null;
   telegram_chat_id: string | null;
@@ -519,7 +521,7 @@ export async function buildWeeklyStudentReport(studentId: number): Promise<{
   message: string;
 }> {
   const student = await db.get<WeeklyReportStudentRow>(
-    `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_whatsapp, u.parent_relation,
+    `SELECT u.id, u.full_name, u.student_code, u.phone, u.mother_phone, u.parent_whatsapp, u.parent_relation,
             u.telegram_chat_id, u.telegram_username, u.is_khatem,
             g.name as group_name, t.full_name as teacher_name
      FROM users u
@@ -630,7 +632,7 @@ export async function buildAllWeeklyStudentReportsMap(onlyStudentId?: number): P
 
   const students = onlyStudentId
     ? await db.all<WeeklyReportStudentRow>(
-        `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_whatsapp, u.parent_relation,
+        `SELECT u.id, u.full_name, u.student_code, u.phone, u.mother_phone, u.parent_whatsapp, u.parent_relation,
                 u.telegram_chat_id, u.telegram_username, u.is_khatem,
                 g.name as group_name, t.full_name as teacher_name
          FROM users u
@@ -640,7 +642,7 @@ export async function buildAllWeeklyStudentReportsMap(onlyStudentId?: number): P
         onlyStudentId
       )
     : await db.all<WeeklyReportStudentRow>(
-        `SELECT u.id, u.full_name, u.student_code, u.phone, u.parent_whatsapp, u.parent_relation,
+        `SELECT u.id, u.full_name, u.student_code, u.phone, u.mother_phone, u.parent_whatsapp, u.parent_relation,
                 u.telegram_chat_id, u.telegram_username, u.is_khatem,
                 g.name as group_name, t.full_name as teacher_name
          FROM users u

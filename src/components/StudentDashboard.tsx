@@ -55,6 +55,8 @@ import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
 import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
+  FATHER_PHONE_LABEL,
+  MOTHER_PHONE_LABEL,
   PARENT_PHONE_ERROR_MESSAGE,
   PARENT_PHONE_PLACEHOLDER,
   formatParentPhoneInput,
@@ -126,6 +128,7 @@ interface StudentDashboardPayload {
     student_code: string;
     full_name: string;
     phone: string;
+    mother_phone?: string | null;
     username: string;
     status: string;
     age: number;
@@ -269,9 +272,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   // Passwordless Self-Profile Edit State
   const [profilePhoneError, setProfilePhoneError] = useState<string | null>(null);
+  const [profileMotherPhoneError, setProfileMotherPhoneError] = useState<string | null>(null);
   const [profileForm, setProfileForm] = useState({
     fullName: '',
     phone: '',
+    motherPhone: '',
     username: '',
     age: '12',
     isKhatem: false,
@@ -326,6 +331,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         setProfileForm({
           fullName: payload.student.full_name || '',
           phone: payload.student.phone || '',
+          motherPhone: payload.student.mother_phone || '',
           username: payload.student.username || '',
           age: String(payload.student.age || 12),
           isKhatem: Boolean(payload.student.is_khatem),
@@ -384,6 +390,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       setProfileForm({
         fullName: hydrated.student.full_name || '',
         phone: hydrated.student.phone || '',
+        motherPhone: hydrated.student.mother_phone || '',
         username: hydrated.student.username || '',
         age: String(hydrated.student.age || 12),
         isKhatem: Boolean(hydrated.student.is_khatem),
@@ -463,6 +470,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       return;
     }
     setProfilePhoneError(null);
+    const normalizedMotherPhone = formatParentPhoneInput(profileForm.motherPhone);
+    if (normalizedMotherPhone && !isValidEgyptianMobile(normalizedMotherPhone)) {
+      setProfileMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+      setToast('رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01');
+      return;
+    }
+    setProfileMotherPhoneError(null);
     setSavingProfile(true);
     try {
       const res = await apiRequest<{ ok: boolean; user: AuthUser }>('/api/account/profile', {
@@ -470,6 +484,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         body: JSON.stringify({
           fullName: profileForm.fullName,
           phone: normalizedPhone,
+          motherPhone: normalizedMotherPhone,
           username: profileForm.username,
           age: Number(profileForm.age) || 12,
           isKhatem: profileForm.isKhatem,
@@ -2007,7 +2022,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </div>
                       <div className="sm:col-span-2">
                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                          رقم هاتف ولي الأمر <span className="text-rose-600">*</span>
+                          {FATHER_PHONE_LABEL} <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="tel"
@@ -2036,6 +2051,37 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                           }`}
                         />
                         <ParentPhoneNotice error={profilePhoneError} className="mt-1.5" />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {MOTHER_PHONE_LABEL}
+                        </label>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          dir="ltr"
+                          placeholder={PARENT_PHONE_PLACEHOLDER}
+                          title={PARENT_PHONE_ERROR_MESSAGE}
+                          value={profileForm.motherPhone}
+                          onChange={(e) => {
+                            const formatted = formatParentPhoneInput(e.target.value);
+                            setProfileForm({ ...profileForm, motherPhone: formatted });
+                            if (profileMotherPhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                              setProfileMotherPhoneError(null);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (profileForm.motherPhone && !isValidEgyptianMobile(profileForm.motherPhone)) {
+                              setProfileMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                            }
+                          }}
+                          className={`w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono-num focus:bg-white focus:outline-none ${
+                            profileMotherPhoneError
+                              ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                              : 'border-slate-200/80 bg-[#F8FAFC] focus:border-emerald-600'
+                          }`}
+                        />
+                        <ParentPhoneNotice error={profileMotherPhoneError} className="mt-1.5" />
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">اسم المستخدم</label>

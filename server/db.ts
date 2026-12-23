@@ -420,8 +420,10 @@ const SQLITE_SCHEMA_SQL = `
     avatar_url TEXT,
     must_attend INTEGER NOT NULL DEFAULT 1,
     parent_whatsapp TEXT,
+    mother_phone TEXT,
     parent_relation TEXT,
     parent_whatsapp_linked INTEGER NOT NULL DEFAULT 0,
+    welcome_sent INTEGER NOT NULL DEFAULT 0,
     telegram_chat_id TEXT,
     telegram_username TEXT,
     telegram_linked_at TEXT,
@@ -936,8 +938,10 @@ const POSTGRES_SCHEMA_SQL = `
     avatar_url TEXT,
     must_attend INTEGER NOT NULL DEFAULT 1,
     parent_whatsapp TEXT,
+    mother_phone TEXT,
     parent_relation TEXT,
     parent_whatsapp_linked INTEGER NOT NULL DEFAULT 0,
+    welcome_sent INTEGER NOT NULL DEFAULT 0,
     telegram_chat_id TEXT,
     telegram_username TEXT,
     telegram_linked_at TEXT,
@@ -1423,7 +1427,7 @@ const POSTGRES_SCHEMA_SQL = `
   );
 `;
 
-const CURRENT_PG_SCHEMA_VERSION = '2026-12-22-v20-5';
+const CURRENT_PG_SCHEMA_VERSION = '2026-12-23-v20-7';
 
 async function readPgSchemaFastState(queryable: pg.Pool | pg.PoolClient): Promise<{
   version: string | null;
@@ -1522,8 +1526,10 @@ export async function initDatabase(): Promise<void> {
         ${POSTGRES_SCHEMA_SQL}
         ALTER TABLE users ADD COLUMN IF NOT EXISTS is_khatem INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_whatsapp TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mother_phone TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_relation TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_whatsapp_linked INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_sent INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_chat_id TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_username TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_linked_at TEXT;
@@ -1762,11 +1768,17 @@ export async function initDatabase(): Promise<void> {
   if (!userCols.some((c) => c.name === 'parent_whatsapp')) {
     await db.exec(`ALTER TABLE users ADD COLUMN parent_whatsapp TEXT;`);
   }
+  if (!userCols.some((c) => c.name === 'mother_phone')) {
+    await db.exec(`ALTER TABLE users ADD COLUMN mother_phone TEXT;`);
+  }
   if (!userCols.some((c) => c.name === 'parent_relation')) {
     await db.exec(`ALTER TABLE users ADD COLUMN parent_relation TEXT;`);
   }
   if (!userCols.some((c) => c.name === 'parent_whatsapp_linked')) {
     await db.exec(`ALTER TABLE users ADD COLUMN parent_whatsapp_linked INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!userCols.some((c) => c.name === 'welcome_sent')) {
+    await db.exec(`ALTER TABLE users ADD COLUMN welcome_sent INTEGER NOT NULL DEFAULT 0;`);
   }
   if (!userCols.some((c) => c.name === 'telegram_chat_id')) {
     await db.exec(`ALTER TABLE users ADD COLUMN telegram_chat_id TEXT;`);

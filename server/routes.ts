@@ -99,6 +99,7 @@ import {
   sendWhatsappGroupMessage,
   sendWhatsappWeeklyReportsToParents,
   testSendToWhatsappGroup,
+  triggerParentWelcomeMessageIfNeeded,
 } from './whatsappBridge.ts';
 import {
   ensureExpiredChallengesDrawn,
@@ -396,7 +397,7 @@ const authenticate = ah(async (req: AuthenticatedRequest, res: Response, next: N
     NonNullable<AuthContext['user']> & { revoked_at: string | null; expires_at: string }
   >(
     `SELECT s.revoked_at, s.expires_at,
-            u.id, u.student_code, u.role, u.full_name, u.phone, u.username, u.status,
+            u.id, u.student_code, u.role, u.full_name, u.phone, u.mother_phone, u.username, u.status,
             u.specialization, u.experience_years, u.age, u.memorization_level,
             u.is_khatem, u.group_id, u.avatar_url, u.must_attend,
             u.parent_relation, u.telegram_chat_id, u.telegram_username
@@ -486,7 +487,7 @@ const authenticate = ah(async (req: AuthenticatedRequest, res: Response, next: N
   }
 
   let userRow = await db.get<NonNullable<AuthContext['user']>>(
-    `SELECT id, student_code, role, full_name, phone, username, status,
+    `SELECT id, student_code, role, full_name, phone, mother_phone, username, status,
             specialization, experience_years, age, memorization_level,
             is_khatem, group_id, avatar_url, must_attend,
             parent_relation, telegram_chat_id, telegram_username
@@ -498,7 +499,7 @@ const authenticate = ah(async (req: AuthenticatedRequest, res: Response, next: N
 
   if (!userRow && verified.username) {
     userRow = await db.get<NonNullable<AuthContext['user']>>(
-      `SELECT id, student_code, role, full_name, phone, username, status,
+      `SELECT id, student_code, role, full_name, phone, mother_phone, username, status,
               specialization, experience_years, age, memorization_level,
               is_khatem, group_id, avatar_url, must_attend,
               parent_relation, telegram_chat_id, telegram_username
@@ -1202,6 +1203,8 @@ export function registerRoutes(app: Express): void {
       const {
         fullName,
         phone,
+        motherPhone,
+        mother_phone,
         age,
         memorizationLevel,
         isKhatem,
@@ -1223,6 +1226,17 @@ export function registerRoutes(app: Express): void {
         return;
       }
       const unifiedParentPhone = normalizeUnifiedParentPhone(phone);
+      const rawMotherInput = typeof motherPhone === 'string' ? motherPhone : typeof mother_phone === 'string' ? mother_phone : '';
+      let unifiedMotherPhone: string | null = null;
+      if (rawMotherInput.trim().length > 0) {
+        if (!isValidUnifiedParentPhone(rawMotherInput)) {
+          res.status(400).json({
+            error: 'رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
+          });
+          return;
+        }
+        unifiedMotherPhone = normalizeUnifiedParentPhone(rawMotherInput);
+      }
       if (typeof password !== 'string' || password.length < 6) {
         res.status(400).json({ error: 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.' });
         return;
@@ -1253,12 +1267,13 @@ export function registerRoutes(app: Express): void {
 
       const info = await db.run(
         `INSERT INTO users (
-          student_code, role, full_name, phone, username, password_hash, status,
+          student_code, role, full_name, phone, mother_phone, username, password_hash, status,
           age, memorization_level, is_khatem, group_id, must_attend, created_at, updated_at
-        ) VALUES (?, 'student', ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?, ?)`,
+        ) VALUES (?, 'student', ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?, ?)`,
         studentCode,
         fullName.trim(),
         unifiedParentPhone,
+        unifiedMotherPhone,
         username,
         hashSecret(password),
         Number(age) || 12,
@@ -1322,8 +1337,10 @@ export function registerRoutes(app: Express): void {
         details: `رقم الطالب: ${studentCode} | اسم المستخدم: ${username}`,
       });
 
+      triggerParentWelcomeMessageIfNeeded(studentId);
+
       const user = await db.get(
-        `SELECT id, student_code, role, full_name, phone, username, status, age, memorization_level,
+        `SELECT id, student_code, role, full_name, phone, mother_phone, username, status, age, memorization_level,
                 is_khatem, group_id, avatar_url, telegram_chat_id, telegram_username, telegram_linked_at
          FROM users WHERE id = ?`,
         studentId
@@ -1371,7 +1388,7 @@ export function registerRoutes(app: Express): void {
         telegram_username: string | null;
         telegram_linked_at: string | null;
       }>(
-        `SELECT id, student_code, role, full_name, phone, username, password_hash, status,
+        `SELECT id, student_code, role, full_name, phone, mother_phone, username, password_hash, status,
                 age, memorization_level, is_khatem, group_id, avatar_url,
                 telegram_chat_id, telegram_username, telegram_linked_at
          FROM users
@@ -1397,6 +1414,7 @@ export function registerRoutes(app: Express): void {
 
       const token = await issueUserSession(student.id);
       setSessionCookie(req, res, token, 30 * 24 * 60 * 60);
+      triggerParentWelcomeMessageIfNeeded(student.id);
       broadcastCommunityEvent('platform:data_changed', { reason: 'student_login', studentId: student.id });
       const { password_hash: _ph, ...safeUser } = student;
       res.json({ token, user: safeUser });
@@ -1599,7 +1617,7 @@ export function registerRoutes(app: Express): void {
       added_at: string;
       last_switched_at: string;
     }>(
-      `SELECT u.id, u.student_code, u.role, u.full_name, u.phone, u.username, u.avatar_url, u.status,
+      `SELECT u.id, u.student_code, u.role, u.full_name, u.phone, u.mother_phone, u.username, u.avatar_url, u.status,
               g.name as group_name, sda.added_at, sda.last_switched_at
        FROM student_device_accounts sda
        JOIN users u ON u.id = sda.student_id
@@ -1861,7 +1879,7 @@ export function registerRoutes(app: Express): void {
         telegram_username: string | null;
         telegram_linked_at: string | null;
       }>(
-        `SELECT id, student_code, role, full_name, phone, username, password_hash, status,
+        `SELECT id, student_code, role, full_name, phone, mother_phone, username, password_hash, status,
                 specialization, experience_years, age, memorization_level, is_khatem,
                 group_id, avatar_url, must_attend, parent_relation,
                 telegram_chat_id, telegram_username, telegram_linked_at
@@ -1901,6 +1919,9 @@ export function registerRoutes(app: Express): void {
 
       const token = await issueUserSession(matchedUser.id, deviceProfileId);
       setSessionCookie(req, res, token, 30 * 24 * 60 * 60);
+      if (matchedUser.role === 'student') {
+        triggerParentWelcomeMessageIfNeeded(matchedUser.id);
+      }
       const { password_hash: _ph, ...safeUser } = matchedUser;
 
       res.json({
@@ -2233,7 +2254,7 @@ export function registerRoutes(app: Express): void {
         scheduleStatus,
       ] = await Promise.all([
         db.get(
-          `SELECT u.id, u.student_code, u.full_name, u.phone, u.username, u.status,
+          `SELECT u.id, u.student_code, u.full_name, u.phone, u.mother_phone, u.username, u.status,
                   u.age, u.memorization_level, u.is_khatem, u.group_id, u.avatar_url, u.created_at,
                   u.parent_relation,
                   u.telegram_chat_id, u.telegram_username, u.telegram_linked_at,
@@ -3296,7 +3317,7 @@ export function registerRoutes(app: Express): void {
         scheduleStatus,
       ] = await Promise.all([
         db.all<Record<string, unknown>>(
-          `SELECT u.id, u.student_code, u.full_name, u.phone, u.username, u.status,
+          `SELECT u.id, u.student_code, u.full_name, u.phone, u.mother_phone, u.username, u.status,
                   u.age, u.memorization_level, u.is_khatem, u.group_id, u.must_attend, u.created_at,
                   u.parent_relation,
                   u.telegram_chat_id, u.telegram_username, u.telegram_linked_at,
@@ -3650,7 +3671,7 @@ export function registerRoutes(app: Express): void {
     authenticate,
     requireRoles('team', 'sheikh'),
     ah(async (req: AuthenticatedRequest, res) => {
-      const { fullName, phone, age, memorizationLevel, isKhatem, groupId, password } = req.body || {};
+      const { fullName, phone, motherPhone, mother_phone, age, memorizationLevel, isKhatem, groupId, password } = req.body || {};
       if (typeof fullName !== 'string' || fullName.trim().length < 3 || typeof password !== 'string' || password.length < 6) {
         res.status(400).json({ error: 'يرجى إدخال اسم الطالب وكلمة مرور (6 أحرف على الأقل).' });
         return;
@@ -3662,6 +3683,17 @@ export function registerRoutes(app: Express): void {
         return;
       }
       const unifiedParentPhone = normalizeUnifiedParentPhone(phone);
+      const rawMotherInput = typeof motherPhone === 'string' ? motherPhone : typeof mother_phone === 'string' ? mother_phone : '';
+      let unifiedMotherPhone: string | null = null;
+      if (rawMotherInput.trim().length > 0) {
+        if (!isValidUnifiedParentPhone(rawMotherInput)) {
+          res.status(400).json({
+            error: 'رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
+          });
+          return;
+        }
+        unifiedMotherPhone = normalizeUnifiedParentPhone(rawMotherInput);
+      }
 
       const username = await generateUniqueUsername('std');
       const studentCode = await generateUniqueStudentCode();
@@ -3683,12 +3715,13 @@ export function registerRoutes(app: Express): void {
 
       const info = await db.run(
         `INSERT INTO users (
-          student_code, role, full_name, phone, username, password_hash, status,
+          student_code, role, full_name, phone, mother_phone, username, password_hash, status,
           age, memorization_level, is_khatem, group_id, must_attend, created_at, updated_at
-        ) VALUES (?, 'student', ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?, ?)`,
+        ) VALUES (?, 'student', ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?, ?)`,
         studentCode,
         fullName.trim(),
         unifiedParentPhone,
+        unifiedMotherPhone,
         username,
         hashSecret(password),
         Number(age) || 12,
@@ -3699,17 +3732,20 @@ export function registerRoutes(app: Express): void {
         now
       );
 
+      const createdStudentId = Number(info.lastInsertRowid);
       await logAudit({
         actorType: req.auth!.role,
         actorId: req.auth!.userId || req.auth!.teamSessionId,
         actorLabel: req.auth!.label,
         action: 'admin_created_student',
         targetType: 'student',
-        targetId: Number(info.lastInsertRowid),
+        targetId: createdStudentId,
         details: `${fullName.trim()} (${studentCode} · ${username})`,
       });
 
-      res.status(201).json({ id: Number(info.lastInsertRowid), username, studentCode });
+      triggerParentWelcomeMessageIfNeeded(createdStudentId);
+
+      res.status(201).json({ id: createdStudentId, username, studentCode });
     })
   );
 
@@ -3745,6 +3781,8 @@ export function registerRoutes(app: Express): void {
         status,
         fullName,
         phone,
+        motherPhone,
+        mother_phone,
         groupId,
         mustAttend,
         memorizationLevel,
@@ -3779,6 +3817,26 @@ export function registerRoutes(app: Express): void {
           );
         } else if (typeof phone === 'string' && phone.trim()) {
           await db.run('UPDATE users SET phone = ?, updated_at = ? WHERE id = ?', normalizePhone(phone), now, targetId);
+        }
+      }
+      const hasMotherPhoneParam = motherPhone !== undefined || mother_phone !== undefined;
+      if (hasMotherPhoneParam && target.role === 'student') {
+        const rawMother = motherPhone !== undefined ? motherPhone : mother_phone;
+        const cleanedMother = typeof rawMother === 'string' ? rawMother.trim() : '';
+        if (!cleanedMother) {
+          await db.run('UPDATE users SET mother_phone = NULL, updated_at = ? WHERE id = ?', now, targetId);
+        } else if (!isValidUnifiedParentPhone(cleanedMother)) {
+          res.status(400).json({
+            error: 'رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
+          });
+          return;
+        } else {
+          await db.run(
+            'UPDATE users SET mother_phone = ?, updated_at = ? WHERE id = ?',
+            normalizeUnifiedParentPhone(cleanedMother),
+            now,
+            targetId
+          );
         }
       }
       if (groupId !== undefined) {
@@ -6167,6 +6225,8 @@ export function registerRoutes(app: Express): void {
       const {
         fullName,
         phone,
+        motherPhone,
+        mother_phone,
         username,
         age,
         isKhatem,
@@ -6180,6 +6240,7 @@ export function registerRoutes(app: Express): void {
         role: string;
         full_name: string;
         phone: string | null;
+        mother_phone: string | null;
         username: string | null;
         age: number | null;
         is_khatem: number;
@@ -6202,6 +6263,7 @@ export function registerRoutes(app: Express): void {
       }
 
       let nextPhone = existing.phone;
+      let nextMotherPhone = existing.mother_phone ?? null;
       if (role === 'student') {
         if (phone !== undefined) {
           if (typeof phone !== 'string' || !isValidUnifiedParentPhone(phone)) {
@@ -6216,6 +6278,20 @@ export function registerRoutes(app: Express): void {
             error: 'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
           });
           return;
+        }
+        if (motherPhone !== undefined || mother_phone !== undefined) {
+          const rawMother = motherPhone !== undefined ? motherPhone : mother_phone;
+          const cleanedMother = typeof rawMother === 'string' ? rawMother.trim() : '';
+          if (!cleanedMother) {
+            nextMotherPhone = null;
+          } else if (!isValidUnifiedParentPhone(cleanedMother)) {
+            res.status(400).json({
+              error: 'رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01',
+            });
+            return;
+          } else {
+            nextMotherPhone = normalizeUnifiedParentPhone(cleanedMother);
+          }
         }
       } else if (typeof phone === 'string' && phone.trim().length > 0) {
         const normalized = normalizePhone(phone);
@@ -6263,10 +6339,11 @@ export function registerRoutes(app: Express): void {
 
         await db.run(
           `UPDATE users
-           SET full_name = ?, phone = ?, username = ?, age = ?, is_khatem = ?, memorization_level = ?, group_id = ?, updated_at = ?
+           SET full_name = ?, phone = ?, mother_phone = ?, username = ?, age = ?, is_khatem = ?, memorization_level = ?, group_id = ?, updated_at = ?
            WHERE id = ?`,
           nextName,
           nextPhone,
+          nextMotherPhone,
           nextUsername,
           nextAge,
           nextKhatem,
@@ -6317,7 +6394,7 @@ export function registerRoutes(app: Express): void {
       });
 
       const updatedUser = await db.get(
-        `SELECT id, student_code, role, full_name, phone, username, status,
+        `SELECT id, student_code, role, full_name, phone, mother_phone, username, status,
                 specialization, experience_years, age, memorization_level, is_khatem,
                 group_id, avatar_url, must_attend, parent_relation, telegram_chat_id, telegram_username
          FROM users WHERE id = ?`,

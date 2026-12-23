@@ -27,6 +27,8 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { TopBarClock } from './TopBarClock';
 import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
+  FATHER_PHONE_LABEL,
+  MOTHER_PHONE_LABEL,
   PARENT_PHONE_ERROR_MESSAGE,
   PARENT_PHONE_PLACEHOLDER,
   formatParentPhoneInput,
@@ -92,6 +94,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [stdFullName, setStdFullName] = useState('');
   const [stdPhone, setStdPhone] = useState('');
   const [stdPhoneError, setStdPhoneError] = useState<string | null>(null);
+  const [stdMotherPhone, setStdMotherPhone] = useState('');
+  const [stdMotherPhoneError, setStdMotherPhoneError] = useState<string | null>(null);
   const [stdAge, setStdAge] = useState('12');
   const [stdIsKhatem, setStdIsKhatem] = useState<boolean>(false);
   const [stdGroupId, setStdGroupId] = useState<string>(
@@ -194,6 +198,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           return;
         }
         setStdPhoneError(null);
+        const normalizedMotherPhone = formatParentPhoneInput(stdMotherPhone);
+        if (normalizedMotherPhone && !isValidEgyptianMobile(normalizedMotherPhone)) {
+          setStdMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+          setError('رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01');
+          return;
+        }
+        setStdMotherPhoneError(null);
         const activeCreds = deviceCreds || loadStoredDeviceCredentials();
         const data = await apiRequest<{
           token: string;
@@ -205,6 +216,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           body: JSON.stringify({
             fullName: stdFullName,
             phone: normalizedStdPhone,
+            motherPhone: normalizedMotherPhone || undefined,
             age: Number(stdAge) || 12,
             isKhatem: stdIsKhatem,
             groupId: stdGroupId ? Number(stdGroupId) : null,
@@ -739,7 +751,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                         </div>
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-bold text-slate-700 mb-1">
-                            رقم هاتف ولي الأمر <span className="text-rose-600">*</span>
+                            {FATHER_PHONE_LABEL} <span className="text-rose-600">*</span>
                           </label>
                           <input
                             type="tel"
@@ -768,6 +780,37 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                             }`}
                           />
                           <ParentPhoneNotice error={stdPhoneError} className="mt-1.5" />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            {MOTHER_PHONE_LABEL}
+                          </label>
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            dir="ltr"
+                            placeholder={PARENT_PHONE_PLACEHOLDER}
+                            title={PARENT_PHONE_ERROR_MESSAGE}
+                            value={stdMotherPhone}
+                            onChange={(e) => {
+                              const formatted = formatParentPhoneInput(e.target.value);
+                              setStdMotherPhone(formatted);
+                              if (stdMotherPhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                                setStdMotherPhoneError(null);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (stdMotherPhone && !isValidEgyptianMobile(stdMotherPhone)) {
+                                setStdMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                              }
+                            }}
+                            className={`w-full rounded-xl border px-3 py-2 text-sm font-mono-num focus:bg-white focus:outline-none ${
+                              stdMotherPhoneError
+                                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                                : 'border-slate-200/80 bg-[#F8FAFC] focus:border-emerald-600'
+                            }`}
+                          />
+                          <ParentPhoneNotice error={stdMotherPhoneError} className="mt-1.5" />
                         </div>
                         <div>
                           <label className="block text-xs font-bold text-slate-700 mb-1">العمر</label>

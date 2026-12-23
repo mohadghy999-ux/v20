@@ -6,6 +6,7 @@ export interface AuthUser {
   role: 'sheikh' | 'teacher' | 'student';
   full_name: string;
   phone?: string | null;
+  mother_phone?: string | null;
   username?: string | null;
   status: 'active' | 'pending' | 'suspended';
   specialization?: string | null;

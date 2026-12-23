@@ -1,7 +1,10 @@
+export const FATHER_PHONE_LABEL = 'رقم هاتف ولي الأمر (الأب) - أساسي';
+export const MOTHER_PHONE_LABEL = 'رقم هاتف ولي الأمر الثاني (الأم) - اختياري';
+
 export const PARENT_PHONE_PLACEHOLDER = 'مثال: 01012345678';
 
 export const PARENT_PHONE_WHATSAPP_NOTICE =
-  'تنبيه: يُرجى إدخال رقم عليه واتساب فعال، حيث ستُرسل عليه تقارير الحضور والتقييم الأسبوعية تلقائياً.';
+  'تنبيه: يُرجى إدخال رقم عليه واتساب فعال لاستلام تقارير الحضور والتقييم تلقائياً.';
 
 export const PARENT_PHONE_ERROR_MESSAGE =
   'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01';

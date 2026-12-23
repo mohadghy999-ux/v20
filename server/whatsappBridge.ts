@@ -1208,6 +1208,230 @@ function getBestParentPhone(student: {
   return '';
 }
 
+export function getAllParentPhones(student: {
+  parent_phone?: string | null;
+  parentPhone?: string | null;
+  parent_whatsapp?: string | null;
+  guardian_phone?: string | null;
+  phone?: string | null;
+  mother_phone?: string | null;
+  motherPhone?: string | null;
+}): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const primary = getBestParentPhone(student);
+  if (primary) {
+    seen.add(primary);
+    result.push(primary);
+  }
+  const motherCandidates = [student.mother_phone, student.motherPhone];
+  for (const candidate of motherCandidates) {
+    const normalized = normalizeBridgeParentPhone(candidate);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+export function buildParentWelcomeMessage(studentName: string): string {
+  const safeName = String(studentName || 'الطالب').trim() || 'الطالب';
+  return [
+    'السلام عليكم ورحمة الله وبركاته 🌿',
+    'أهلاً ومرحباً بكم في *منصة الشيخ عمارة السعدني رحمه الله* 📖✨',
+    '',
+    `يسعدنا انضمام الطالب/ة: *${safeName}* إلى حلقة التحفيظ.`,
+    'سيتم إرسال تقارير الحضور والتقييم الأسبوعية لنجلكم/كريمتكم على هذا الرقم تلقائياً.',
+    '',
+    '📌 *تنبيه هام:* يُرجى حفظ هذا الرقم في جهات الاتصال لديكم باسم *(منصة الشيخ عمارة السعدني رحمه الله)* لضمان وصول التقارير والروابط بشكل منتظم.',
+    '',
+    'نسأل الله له/لها التوفيق والسداد 🤲',
+  ].join('\n');
+}
+
+const welcomeInFlight = new Set<number>();
+
+export async function sendParentWelcomeMessageIfNeeded(studentId: number): Promise<{
+  sent: boolean;
+  skippedReason?: string;
+  error?: string;
+}> {
+  const id = Number(studentId);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { sent: false, skippedReason: 'معرف الطالب غير صالح.' };
+  }
+  if (welcomeInFlight.has(id)) {
+    return { sent: false, skippedReason: 'جاري إرسال رسالة الترحيب بالفعل.' };
+  }
+
+  welcomeInFlight.add(id);
+  let claimed = false;
+  try {
+    const student = await db.get<{
+      id: number;
+      role: string;
+      full_name: string;
+      phone: string | null;
+      mother_phone: string | null;
+      parent_whatsapp: string | null;
+      welcome_sent: number | boolean | null;
+    }>(
+      `SELECT id, role, full_name, phone, mother_phone, parent_whatsapp, welcome_sent
+       FROM users
+       WHERE id = ?`,
+      id
+    );
+
+    if (!student || student.role !== 'student') {
+      return { sent: false, skippedReason: 'الطالب غير موجود.' };
+    }
+    if (Boolean(student.welcome_sent)) {
+      return { sent: false, skippedReason: 'تم إرسال رسالة الترحيب مسبقاً.' };
+    }
+
+    const parentPhones = getAllParentPhones(student);
+    if (parentPhones.length === 0) {
+      return { sent: false, skippedReason: NO_VALID_PARENT_PHONES_MESSAGE };
+    }
+
+    const settings = await getMessagingSettings();
+    const serverUrl = getEffectiveWhatsappServerUrl(settings);
+    const apiSecret = getEffectiveWhatsappApiSecret(settings);
+    if (!serverUrl) {
+      return { sent: false, skippedReason: 'لم يتم ضبط رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) بعد.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const claim = await db.run(
+      `UPDATE users SET welcome_sent = 1, updated_at = ? WHERE id = ? AND COALESCE(welcome_sent, 0) = 0`,
+      nowIso,
+      id
+    );
+    if (!claim.changes || claim.changes === 0) {
+      return { sent: false, skippedReason: 'تم إرسال رسالة الترحيب مسبقاً.' };
+    }
+    claimed = true;
+
+    const welcomeText = buildParentWelcomeMessage(student.full_name);
+
+    let sentOk = false;
+    let sentCount = 0;
+    const totalCount = parentPhones.length;
+    let errReason = '';
+    try {
+      const resp = await fetchBridgeWithTimeout(
+        `${serverUrl}/send-bulk-parents`,
+        {
+          method: 'POST',
+          headers: buildBridgeHeaders(apiSecret, true),
+          body: JSON.stringify({
+            reports: parentPhones.map((phone) => ({ phone, message: welcomeText })),
+          }),
+        },
+        58_000
+      );
+
+      if (!resp.ok) {
+        errReason = await readBridgeErrorMessage(resp, 'فشل إرسال رسالة الترحيب عبر واتساب');
+      } else {
+        const body = (await resp.json().catch(() => ({}))) as {
+          success?: boolean;
+          sent?: number;
+          sentCount?: number;
+          error?: unknown;
+          message?: unknown;
+          errors?: unknown[];
+        };
+        sentCount =
+          typeof body.sent === 'number' && Number.isFinite(body.sent)
+            ? Math.max(0, Math.trunc(body.sent))
+            : typeof body.sentCount === 'number' && Number.isFinite(body.sentCount)
+            ? Math.max(0, Math.trunc(body.sentCount))
+            : body.success === false
+            ? 0
+            : totalCount;
+        const firstErr = Array.isArray(body.errors) ? body.errors[0] : null;
+        const parsedFirstReason =
+          typeof firstErr === 'string' && firstErr.trim()
+            ? firstErr.trim()
+            : firstErr && typeof firstErr === 'object'
+            ? String(
+                (firstErr as { reason?: unknown; error?: unknown; message?: unknown }).reason ||
+                  (firstErr as { error?: unknown }).error ||
+                  (firstErr as { message?: unknown }).message ||
+                  ''
+              ).trim()
+            : '';
+
+        if (sentCount > 0 && body.success !== false) {
+          sentOk = true;
+          if (sentCount < totalCount && parsedFirstReason) {
+            errReason = `تعذر الإرسال لأحد الرقمين (${sentCount}/${totalCount}): ${parsedFirstReason}`;
+          }
+        } else {
+          errReason =
+            parsedFirstReason ||
+            (typeof body.error === 'string' && body.error.trim() ? body.error.trim() : '') ||
+            (typeof body.message === 'string' && body.message.trim() ? body.message.trim() : '') ||
+            'تعذر إرسال رسالة الترحيب عبر سيرفر الواتساب.';
+        }
+      }
+    } catch (err) {
+      errReason =
+        err instanceof Error
+          ? err.name === 'AbortError'
+            ? 'انتهت مهلة الاتصال بسيرفر الواتساب أثناء إرسال رسالة الترحيب.'
+            : err.message
+          : 'تعذر الاتصال بسيرفر الواتساب.';
+    }
+
+    await logMessagingMessage({
+      jobType: 'whatsapp_parent_welcome',
+      recipient: parentPhones.join(', '),
+      recipientName:
+        totalCount > 1 ? `${student.full_name} (${sentCount}/${totalCount})` : student.full_name,
+      studentId: student.id,
+      messageBody: welcomeText,
+      status: sentOk ? 'sent' : 'failed',
+      errorMessage: errReason || null,
+    }).catch(() => undefined);
+
+    if (!sentOk) {
+      // Revert claim so a transient bridge outage can retry on the next login.
+      await db
+        .run(`UPDATE users SET welcome_sent = 0, updated_at = ? WHERE id = ?`, new Date().toISOString(), id)
+        .catch(() => undefined);
+      return { sent: false, error: errReason };
+    }
+
+    return { sent: true };
+  } catch (err) {
+    if (claimed) {
+      await db
+        .run(`UPDATE users SET welcome_sent = 0, updated_at = ? WHERE id = ?`, new Date().toISOString(), id)
+        .catch(() => undefined);
+    }
+    const msg = err instanceof Error ? err.message : 'تعذر إرسال رسالة الترحيب.';
+    return { sent: false, error: msg };
+  } finally {
+    welcomeInFlight.delete(id);
+  }
+}
+
+export function triggerParentWelcomeMessageIfNeeded(studentId: number): void {
+  setImmediate(() => {
+    void sendParentWelcomeMessageIfNeeded(studentId).catch((err) => {
+      void logTechnical(
+        'warn',
+        'whatsapp_parent_welcome',
+        'تعذر إرسال رسالة الترحيب التلقائية لولي الأمر',
+        err instanceof Error ? err.message : String(err)
+      ).catch(() => undefined);
+    });
+  });
+}
+
 export async function sendWhatsappWeeklyReportsToParents(options?: {
   force?: boolean;
   onlyStudentId?: number;
@@ -1301,13 +1525,15 @@ export async function sendWhatsappWeeklyReportsToParents(options?: {
   const { students, reportsByStudentId } = await buildAllWeeklyStudentReportsMap(options?.onlyStudentId);
   const reportsPayload: WhatsappBulkReportEntry[] = [];
   for (const st of students) {
-    const parentPhone = getBestParentPhone(st);
+    const parentPhones = getAllParentPhones(st);
     const report = reportsByStudentId[st.id];
-    if (!parentPhone || !report?.message) continue;
-    reportsPayload.push({
-      phone: parentPhone,
-      message: report.message,
-    });
+    if (parentPhones.length === 0 || !report?.message) continue;
+    for (const parentPhone of parentPhones) {
+      reportsPayload.push({
+        phone: parentPhone,
+        message: report.message,
+      });
+    }
   }
 
   if (reportsPayload.length === 0) {
@@ -1468,8 +1694,8 @@ export async function getWhatsappStatusPayload(): Promise<WhatsappStatusPayload>
   const settings = await getMessagingSettings();
 
   const [studentsRows, logs] = await Promise.all([
-    db.all<{ phone: string | null; parent_whatsapp: string | null }>(
-      `SELECT phone, parent_whatsapp FROM users WHERE role = 'student' AND status = 'active'`
+    db.all<{ phone: string | null; mother_phone: string | null; parent_whatsapp: string | null }>(
+      `SELECT phone, mother_phone, parent_whatsapp FROM users WHERE role = 'student' AND status = 'active'`
     ),
     db.all<{
       id: number;
@@ -1490,7 +1716,7 @@ export async function getWhatsappStatusPayload(): Promise<WhatsappStatusPayload>
     ),
   ]);
 
-  const studentsWithPhone = studentsRows.filter((s) => Boolean(getBestParentPhone(s))).length;
+  const studentsWithPhone = studentsRows.filter((s) => getAllParentPhones(s).length > 0).length;
   const effectiveServerUrl = getEffectiveWhatsappServerUrl(settings);
   const effectiveApiSecret = getEffectiveWhatsappApiSecret(settings);
   const effectiveGroupId = getEffectiveWhatsappGroupId(settings);

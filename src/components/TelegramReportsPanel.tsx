@@ -26,7 +26,9 @@ import {
   to12HourParts,
   to24Hour,
 } from '../lib/api';
+import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
+  MOTHER_PHONE_LABEL,
   formatParentPhoneInput,
   isValidEgyptianMobile,
   PARENT_PHONE_ERROR_MESSAGE,
@@ -45,6 +47,7 @@ interface TelegramReportsPanelProps {
     student_code: string;
     status: string;
     phone?: string | null;
+    mother_phone?: string | null;
     group_name?: string | null;
     points_balance?: number;
   }>;
@@ -104,6 +107,12 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
   const [pairError, setPairError] = useState<string | null>(null);
   const [pairingCode, setPairingCode] = useState<string | null>(null);
   const [copiedPairCode, setCopiedPairCode] = useState(false);
+
+  // Inline Mother Phone Editor State
+  const [editingMotherStudentId, setEditingMotherStudentId] = useState<number | null>(null);
+  const [motherPhoneDraft, setMotherPhoneDraft] = useState('');
+  const [motherPhoneDraftError, setMotherPhoneDraftError] = useState<string | null>(null);
+  const [savingMotherPhone, setSavingMotherPhone] = useState(false);
 
   // Automated Schedule State
   const [dailyEnabled, setDailyEnabled] = useState(
@@ -701,8 +710,39 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
     );
   }
 
-  const hasPhone = (s: { phone?: string | null }) =>
-    String(s.phone || '').replace(/[^\d]/g, '').length >= 10;
+  const handleSaveMotherPhone = async (studentId: number) => {
+    const normalized = formatParentPhoneInput(motherPhoneDraft);
+    if (normalized && !isValidEgyptianMobile(normalized)) {
+      setMotherPhoneDraftError(PARENT_PHONE_ERROR_MESSAGE);
+      return;
+    }
+    setMotherPhoneDraftError(null);
+    setSavingMotherPhone(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiRequest(`/api/admin/users/${studentId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ motherPhone: normalized }),
+      });
+      setEditingMotherStudentId(null);
+      setMotherPhoneDraft('');
+      setNotice(
+        normalized
+          ? 'تم حفظ رقم هاتف ولي الأمر الثاني (الأم) بنجاح ✓'
+          : 'تم حذف رقم هاتف الأم بنجاح.'
+      );
+      onChanged?.();
+    } catch (err) {
+      setMotherPhoneDraftError(err instanceof Error ? err.message : 'تعذر حفظ رقم هاتف الأم.');
+    } finally {
+      setSavingMotherPhone(false);
+    }
+  };
+
+  const hasPhone = (s: { phone?: string | null; mother_phone?: string | null }) =>
+    String(s.phone || '').replace(/[^\d]/g, '').length >= 10 ||
+    String(s.mother_phone || '').replace(/[^\d]/g, '').length >= 10;
 
   const visibleStudents =
     studentFilter === 'with_phone'
@@ -1533,44 +1573,116 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
               ) : (
                 visibleStudents.map((st) => {
                   const studentHasPhone = hasPhone(st);
+                  const isEditingMother = editingMotherStudentId === st.id;
                   return (
-                    <div key={st.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 truncate flex flex-wrap items-center gap-1.5">
-                          <span>{st.full_name}</span>
-                          {studentHasPhone ? (
-                            <span
-                              className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800 font-mono-num"
-                              dir="ltr"
-                            >
-                              {st.phone}
-                            </span>
-                          ) : (
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">
-                              لا يوجد رقم مسجل
-                            </span>
-                          )}
+                    <div key={st.id} className="px-3 py-2.5 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
+                            <span>{st.full_name}</span>
+                            {st.phone ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                                <span>الأب:</span>
+                                <span className="font-mono-num" dir="ltr">{st.phone}</span>
+                              </span>
+                            ) : !st.mother_phone ? (
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">
+                                لا يوجد رقم مسجل
+                              </span>
+                            ) : null}
+                            {st.mother_phone && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-extrabold text-teal-800">
+                                <span>الأم:</span>
+                                <span className="font-mono-num" dir="ltr">{st.mother_phone}</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono-num" dir="ltr">
+                            {st.student_code}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 font-mono-num" dir="ltr">
-                          {st.student_code}
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingMother) {
+                                setEditingMotherStudentId(null);
+                                setMotherPhoneDraftError(null);
+                              } else {
+                                setEditingMotherStudentId(st.id);
+                                setMotherPhoneDraft(st.mother_phone || '');
+                                setMotherPhoneDraftError(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2 py-1.5 text-[10px] font-bold text-teal-800 hover:bg-teal-100 cursor-pointer shrink-0"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            {st.mother_phone ? 'تعديل رقم الأم' : 'إضافة رقم الأم'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!studentHasPhone || !hasServerUrl || sendingStudentId === st.id}
+                            onClick={() => void handleSendWeeklyNow(st.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer shrink-0"
+                          >
+                            {sendingStudentId === st.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Send className="h-3 w-3" />
+                            )}
+                            إرسال التقرير
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={!studentHasPhone || !hasServerUrl || sendingStudentId === st.id}
-                          onClick={() => void handleSendWeeklyNow(st.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer shrink-0"
-                        >
-                          {sendingStudentId === st.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Send className="h-3 w-3" />
-                          )}
-                          إرسال التقرير
-                        </button>
-                      </div>
+                      {isEditingMother && (
+                        <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-2.5 space-y-1.5">
+                          <label className="block text-[11px] font-bold text-teal-950">
+                            {MOTHER_PHONE_LABEL}
+                          </label>
+                          <div className="flex flex-col sm:flex-row gap-1.5">
+                            <input
+                              type="tel"
+                              inputMode="numeric"
+                              dir="ltr"
+                              placeholder={PARENT_PHONE_PLACEHOLDER}
+                              value={motherPhoneDraft}
+                              onChange={(e) => {
+                                const formatted = formatParentPhoneInput(e.target.value);
+                                setMotherPhoneDraft(formatted);
+                                if (motherPhoneDraftError && (!formatted || isValidEgyptianMobile(formatted))) {
+                                  setMotherPhoneDraftError(null);
+                                }
+                              }}
+                              className={`flex-1 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-mono-num focus:outline-none ${
+                                motherPhoneDraftError
+                                  ? 'border-rose-400 focus:border-rose-500'
+                                  : 'border-teal-200 focus:border-emerald-600'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              disabled={savingMotherPhone}
+                              onClick={() => void handleSaveMotherPhone(st.id)}
+                              className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              {savingMotherPhone ? 'جاري الحفظ...' : 'حفظ'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMotherStudentId(null);
+                                setMotherPhoneDraftError(null);
+                              }}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                          <ParentPhoneNotice error={motherPhoneDraftError} />
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -1691,6 +1803,8 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                             ? 'غياب يومي (جروب الواتساب)'
                             : log.job_type === 'whatsapp_weekly_parent_report'
                             ? 'تقارير أسبوعية لأولياء الأمور (واتساب)'
+                            : log.job_type === 'whatsapp_parent_welcome'
+                            ? 'رسالة ترحيب ولي أمر'
                             : log.job_type === 'whatsapp_group_test'
                             ? 'اختبار الإرسال لجروب الواتساب'
                             : 'رسالة اختبار / مخصصة'}

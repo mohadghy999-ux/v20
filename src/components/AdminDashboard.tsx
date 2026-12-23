@@ -81,6 +81,8 @@ import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
 import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
+  FATHER_PHONE_LABEL,
+  MOTHER_PHONE_LABEL,
   PARENT_PHONE_ERROR_MESSAGE,
   PARENT_PHONE_PLACEHOLDER,
   formatParentPhoneInput,
@@ -259,6 +261,7 @@ interface AdminOverviewData {
     student_code: string;
     full_name: string;
     phone: string;
+    mother_phone?: string | null;
     username: string;
     status: 'active' | 'suspended';
     age: number;
@@ -533,6 +536,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newStudent, setNewStudent] = useState({
     fullName: '',
     phone: '',
+    motherPhone: '',
     age: '12',
     isKhatem: false,
     groupId: '',
@@ -628,8 +632,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Student Wird & Recitation Panel State
   const [selectedWirdStudent, setSelectedWirdStudent] = useState<AdminOverviewData['students'][number] | null>(null);
   const [editStudentPhone, setEditStudentPhone] = useState('');
+  const [editStudentMotherPhone, setEditStudentMotherPhone] = useState('');
   const [newStudentPhoneError, setNewStudentPhoneError] = useState<string | null>(null);
+  const [newStudentMotherPhoneError, setNewStudentMotherPhoneError] = useState<string | null>(null);
   const [editStudentPhoneError, setEditStudentPhoneError] = useState<string | null>(null);
+  const [editStudentMotherPhoneError, setEditStudentMotherPhoneError] = useState<string | null>(null);
   const [savingStudentPhone, setSavingStudentPhone] = useState(false);
   const [studentWirds, setStudentWirds] = useState<StudentWird[]>([]);
   const [wirdsLoading, setWirdsLoading] = useState(false);
@@ -1027,14 +1034,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
     setNewStudentPhoneError(null);
+    const normalizedMotherPhone = formatParentPhoneInput(newStudent.motherPhone);
+    if (normalizedMotherPhone && !isValidEgyptianMobile(normalizedMotherPhone)) {
+      setNewStudentMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+      setError('رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01');
+      return;
+    }
+    setNewStudentMotherPhoneError(null);
     try {
       const res = await apiRequest<{ username: string; studentCode: string }>('/api/admin/students', {
         method: 'POST',
-        body: JSON.stringify({ ...newStudent, phone: normalizedPhone }),
+        body: JSON.stringify({
+          ...newStudent,
+          phone: normalizedPhone,
+          motherPhone: normalizedMotherPhone || undefined,
+        }),
       });
       setNewStudent({
         fullName: '',
         phone: '',
+        motherPhone: '',
         age: '12',
         isKhatem: false,
         groupId: '',
@@ -1230,6 +1249,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const openStudentWirdPanel = async (student: AdminOverviewData['students'][number]) => {
     setSelectedWirdStudent(student);
     setEditStudentPhone(student.phone || '');
+    setEditStudentMotherPhone(student.mother_phone || '');
+    setEditStudentPhoneError(null);
+    setEditStudentMotherPhoneError(null);
     setWirdNotice(null);
     setWirdError(null);
     setSessionGrades({});
@@ -1258,16 +1280,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
     setEditStudentPhoneError(null);
+    const normalizedMotherPhone = formatParentPhoneInput(editStudentMotherPhone);
+    if (normalizedMotherPhone && !isValidEgyptianMobile(normalizedMotherPhone)) {
+      setEditStudentMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+      setWirdError('رقم هاتف الأم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01');
+      return;
+    }
+    setEditStudentMotherPhoneError(null);
     setSavingStudentPhone(true);
     setWirdError(null);
     setWirdNotice(null);
     try {
       await apiRequest(`/api/admin/users/${selectedWirdStudent.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ phone: normalizedPhone }),
+        body: JSON.stringify({
+          phone: normalizedPhone,
+          motherPhone: normalizedMotherPhone,
+        }),
       });
       setEditStudentPhone(normalizedPhone);
-      setWirdNotice('تم حفظ رقم هاتف ولي الأمر بنجاح.');
+      setEditStudentMotherPhone(normalizedMotherPhone);
+      setWirdNotice('تم حفظ أرقام هواتف ولي الأمر بنجاح.');
       await loadOverview(true);
     } catch (err) {
       setWirdError(err instanceof Error ? err.message : 'تعذر تحديث رقم هاتف ولي الأمر.');
@@ -2609,7 +2642,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         />
                         <div className="space-y-1.5 sm:col-span-2">
                           <label className="block text-[11px] font-bold text-slate-700">
-                            رقم هاتف ولي الأمر <span className="text-rose-600">*</span>
+                            {FATHER_PHONE_LABEL} <span className="text-rose-600">*</span>
                           </label>
                           <input
                             type="tel"
@@ -2638,6 +2671,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             }`}
                           />
                           <ParentPhoneNotice error={newStudentPhoneError} />
+                        </div>
+                        <div className="space-y-1.5 sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-slate-700">
+                            {MOTHER_PHONE_LABEL}
+                          </label>
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            dir="ltr"
+                            placeholder={PARENT_PHONE_PLACEHOLDER}
+                            title={PARENT_PHONE_ERROR_MESSAGE}
+                            value={newStudent.motherPhone}
+                            onChange={(e) => {
+                              const formatted = formatParentPhoneInput(e.target.value);
+                              setNewStudent({ ...newStudent, motherPhone: formatted });
+                              if (newStudentMotherPhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                                setNewStudentMotherPhoneError(null);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (newStudent.motherPhone && !isValidEgyptianMobile(newStudent.motherPhone)) {
+                                setNewStudentMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                              }
+                            }}
+                            className={`w-full rounded-lg border px-3 py-2 text-sm font-mono-num focus:outline-none ${
+                              newStudentMotherPhoneError
+                                ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                                : 'border-slate-300 focus:border-emerald-600'
+                            }`}
+                          />
+                          <ParentPhoneNotice error={newStudentMotherPhoneError} />
                         </div>
                         <input
                           type="password"
@@ -5833,7 +5897,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               >
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <label className="text-xs font-bold text-slate-700 whitespace-nowrap">
-                    رقم هاتف ولي الأمر:
+                    {FATHER_PHONE_LABEL}:
                   </label>
                   <input
                     type="tel"
@@ -5866,10 +5930,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     disabled={savingStudentPhone}
                     className="rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
-                    {savingStudentPhone ? 'جاري الحفظ...' : 'حفظ الرقم'}
+                    {savingStudentPhone ? 'جاري الحفظ...' : 'حفظ الأرقام'}
                   </button>
                 </div>
                 <ParentPhoneNotice error={editStudentPhoneError} />
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2 border-t border-slate-200/70">
+                  <label className="text-xs font-bold text-slate-700 whitespace-nowrap">
+                    {MOTHER_PHONE_LABEL}:
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    dir="ltr"
+                    placeholder={PARENT_PHONE_PLACEHOLDER}
+                    title={PARENT_PHONE_ERROR_MESSAGE}
+                    value={editStudentMotherPhone}
+                    onChange={(e) => {
+                      const formatted = formatParentPhoneInput(e.target.value);
+                      setEditStudentMotherPhone(formatted);
+                      if (editStudentMotherPhoneError && (!formatted || isValidEgyptianMobile(formatted))) {
+                        setEditStudentMotherPhoneError(null);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (editStudentMotherPhone && !isValidEgyptianMobile(editStudentMotherPhone)) {
+                        setEditStudentMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
+                      }
+                    }}
+                    className={`flex-1 rounded-xl border bg-white px-3 py-1.5 text-xs font-mono-num focus:outline-none ${
+                      editStudentMotherPhoneError
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 focus:border-emerald-600'
+                    }`}
+                  />
+                </div>
+                <ParentPhoneNotice error={editStudentMotherPhoneError} />
               </form>
             )}
 
