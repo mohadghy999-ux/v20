@@ -495,10 +495,23 @@ export async function sendWhatsappGroupMessage(params: {
   }
 }
 
+export interface WhatsappBulkErrorItem {
+  phone?: string;
+  reason: string;
+}
+
 export async function sendWhatsappBulkParents(params: {
   reports: WhatsappBulkReportEntry[];
   actorLabel?: string;
-}): Promise<{ ok: boolean; error?: string; sentCount: number; failedCount: number; status?: number }> {
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  sentCount: number;
+  totalCount: number;
+  failedCount: number;
+  errors: WhatsappBulkErrorItem[];
+  status?: number;
+}> {
   const settings = await getMessagingSettings();
   const serverUrl = getEffectiveWhatsappServerUrl(settings);
   const apiSecret = getEffectiveWhatsappApiSecret(settings);
@@ -508,7 +521,9 @@ export async function sendWhatsappBulkParents(params: {
       ok: false,
       error: 'لم يتم ضبط رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) بعد.',
       sentCount: 0,
+      totalCount: params.reports.length,
       failedCount: params.reports.length,
+      errors: [{ reason: 'لم يتم ضبط رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) بعد.' }],
     };
   }
   const validReports = params.reports
@@ -523,7 +538,9 @@ export async function sendWhatsappBulkParents(params: {
       ok: false,
       error: NO_VALID_PARENT_PHONES_MESSAGE,
       sentCount: 0,
+      totalCount: 0,
       failedCount: 0,
+      errors: [{ reason: NO_VALID_PARENT_PHONES_MESSAGE }],
     };
   }
 
@@ -544,41 +561,116 @@ export async function sendWhatsappBulkParents(params: {
       const errMsg = await readBridgeErrorMessage(resp, 'فشل إرسال التقارير الأسبوعية لأولياء الأمور');
       await logMessagingMessage({
         jobType: 'whatsapp_weekly_parent_report',
-        recipient: `bulk:${validReports.length}`,
-        recipientName: `إرسال جماعي لعدد ${validReports.length} ولي أمر`,
+        recipient: validReports.length === 1 ? validReports[0].phone : `bulk:${validReports.length}`,
+        recipientName:
+          validReports.length === 1
+            ? `تقرير ولي الأمر (0/${validReports.length})`
+            : `إرسال جماعي لأولياء الأمور (0/${validReports.length})`,
         messageBody: validReports[0]?.message || '',
         status: 'failed',
         errorMessage: errMsg,
       }).catch(() => undefined);
-      return { ok: false, error: errMsg, sentCount: 0, failedCount: validReports.length, status: resp.status };
+      return {
+        ok: false,
+        error: errMsg,
+        sentCount: 0,
+        totalCount: validReports.length,
+        failedCount: validReports.length,
+        errors: [{ phone: validReports.length === 1 ? validReports[0].phone : undefined, reason: errMsg }],
+        status: resp.status,
+      };
     }
 
     const body = (await resp.json().catch(() => ({}))) as {
-      sentCount?: number;
+      success?: boolean;
       sent?: number;
-      failedCount?: number;
+      sentCount?: number;
+      total?: number;
       failed?: number;
+      failedCount?: number;
+      error?: unknown;
+      message?: unknown;
+      errors?: unknown[];
     };
-    const failedCount =
-      typeof body.failedCount === 'number'
-        ? Math.max(0, body.failedCount)
-        : typeof body.failed === 'number'
-        ? Math.max(0, body.failed)
-        : 0;
+
+    const parsedErrors: WhatsappBulkErrorItem[] = Array.isArray(body.errors)
+      ? body.errors
+          .map((item): WhatsappBulkErrorItem | null => {
+            if (typeof item === 'string' && item.trim()) {
+              return { reason: item.trim() };
+            }
+            if (item && typeof item === 'object') {
+              const obj = item as Record<string, unknown>;
+              const reasonCandidate =
+                typeof obj.reason === 'string' && obj.reason.trim()
+                  ? obj.reason.trim()
+                  : typeof obj.error === 'string' && obj.error.trim()
+                  ? obj.error.trim()
+                  : typeof obj.message === 'string' && obj.message.trim()
+                  ? obj.message.trim()
+                  : '';
+              const phoneCandidate =
+                typeof obj.phone === 'string' && obj.phone.trim() ? obj.phone.trim() : undefined;
+              if (reasonCandidate) {
+                return { phone: phoneCandidate, reason: reasonCandidate };
+              }
+            }
+            return null;
+          })
+          .filter((e): e is WhatsappBulkErrorItem => e !== null)
+      : [];
+
+    const totalCount =
+      typeof body.total === 'number' && Number.isFinite(body.total) && body.total >= 0
+        ? Math.trunc(body.total)
+        : validReports.length;
+
     const sentCount =
-      typeof body.sentCount === 'number'
-        ? Math.max(0, body.sentCount)
-        : typeof body.sent === 'number'
-        ? Math.max(0, body.sent)
-        : Math.max(0, validReports.length - failedCount);
+      typeof body.sent === 'number' && Number.isFinite(body.sent)
+        ? Math.max(0, Math.trunc(body.sent))
+        : typeof body.sentCount === 'number' && Number.isFinite(body.sentCount)
+        ? Math.max(0, Math.trunc(body.sentCount))
+        : typeof body.failedCount === 'number' && Number.isFinite(body.failedCount)
+        ? Math.max(0, totalCount - Math.max(0, Math.trunc(body.failedCount)))
+        : typeof body.failed === 'number' && Number.isFinite(body.failed)
+        ? Math.max(0, totalCount - Math.max(0, Math.trunc(body.failed)))
+        : parsedErrors.length > 0
+        ? Math.max(0, totalCount - parsedErrors.length)
+        : totalCount;
+
+    const failedCount =
+      typeof body.failedCount === 'number' && Number.isFinite(body.failedCount)
+        ? Math.max(0, Math.trunc(body.failedCount))
+        : typeof body.failed === 'number' && Number.isFinite(body.failed)
+        ? Math.max(0, Math.trunc(body.failed))
+        : Math.max(0, totalCount - sentCount, parsedErrors.length);
+
+    const firstErrorReason =
+      parsedErrors[0]?.reason ||
+      (typeof body.error === 'string' && body.error.trim() ? body.error.trim() : '') ||
+      (sentCount === 0 && typeof body.message === 'string' && body.message.trim()
+        ? body.message.trim()
+        : '');
+
+    const logErrorMessage =
+      sentCount === 0
+        ? firstErrorReason || `تعذر إرسال التقرير (${sentCount}/${totalCount}).`
+        : failedCount > 0
+        ? firstErrorReason
+          ? `تعذر إرسال ${failedCount} من ${totalCount}: ${firstErrorReason}`
+          : `تعذر إرسال ${failedCount} تقرير من أصل ${totalCount}.`
+        : null;
 
     await logMessagingMessage({
       jobType: 'whatsapp_weekly_parent_report',
-      recipient: `bulk:${validReports.length}`,
-      recipientName: `إرسال جماعي لأولياء الأمور (${sentCount}/${validReports.length})`,
+      recipient: validReports.length === 1 ? validReports[0].phone : `bulk:${totalCount}`,
+      recipientName:
+        validReports.length === 1
+          ? `تقرير ولي الأمر (${sentCount}/${totalCount})`
+          : `إرسال جماعي لأولياء الأمور (${sentCount}/${totalCount})`,
       messageBody: validReports[0]?.message || '',
-      status: sentCount > 0 || failedCount === 0 ? 'sent' : 'failed',
-      errorMessage: failedCount > 0 ? `تعذر إرسال ${failedCount} تقرير من أصل ${validReports.length}.` : null,
+      status: sentCount > 0 ? 'sent' : 'failed',
+      errorMessage: logErrorMessage,
     }).catch(() => undefined);
 
     if (params.actorLabel) {
@@ -586,14 +678,36 @@ export async function sendWhatsappBulkParents(params: {
         actorType: 'system',
         actorId: null,
         actorLabel: params.actorLabel,
-        action: 'whatsapp_weekly_bulk_sent',
+        action: sentCount > 0 ? 'whatsapp_weekly_bulk_sent' : 'whatsapp_weekly_bulk_failed',
         targetType: 'whatsapp_settings',
         targetId: 1,
-        details: `تم إرسال ${sentCount} من ${validReports.length} تقرير أسبوعي عبر واتساب.`,
+        details: `تم إرسال ${sentCount} من ${totalCount} تقرير أسبوعي عبر واتساب.${firstErrorReason ? ` السبب: ${firstErrorReason}` : ''}`,
       }).catch(() => undefined);
     }
 
-    return { ok: true, sentCount, failedCount, status: resp.status };
+    if (sentCount === 0 || body.success === false) {
+      return {
+        ok: false,
+        error: firstErrorReason || `تعذر إرسال أي تقرير (0/${totalCount}).`,
+        sentCount,
+        totalCount,
+        failedCount,
+        errors:
+          parsedErrors.length > 0
+            ? parsedErrors
+            : [{ reason: firstErrorReason || `تعذر إرسال أي تقرير (0/${totalCount}).` }],
+        status: resp.status,
+      };
+    }
+
+    return {
+      ok: true,
+      sentCount,
+      totalCount,
+      failedCount,
+      errors: parsedErrors,
+      status: resp.status,
+    };
   } catch (err) {
     const msg =
       err instanceof Error
@@ -603,13 +717,23 @@ export async function sendWhatsappBulkParents(params: {
         : 'تعذر الاتصال بسيرفر الواتساب.';
     await logMessagingMessage({
       jobType: 'whatsapp_weekly_parent_report',
-      recipient: `bulk:${params.reports.length}`,
-      recipientName: `إرسال جماعي لعدد ${params.reports.length} ولي أمر`,
-      messageBody: params.reports[0]?.message || '',
+      recipient: validReports.length === 1 ? validReports[0].phone : `bulk:${validReports.length}`,
+      recipientName:
+        validReports.length === 1
+          ? `تقرير ولي الأمر (0/${validReports.length})`
+          : `إرسال جماعي لأولياء الأمور (0/${validReports.length})`,
+      messageBody: validReports[0]?.message || '',
       status: 'failed',
       errorMessage: msg,
     }).catch(() => undefined);
-    return { ok: false, error: msg, sentCount: 0, failedCount: params.reports.length };
+    return {
+      ok: false,
+      error: msg,
+      sentCount: 0,
+      totalCount: validReports.length,
+      failedCount: validReports.length,
+      errors: [{ reason: msg }],
+    };
   }
 }
 
@@ -963,15 +1087,21 @@ export async function sendWhatsappWeeklyReportsToParents(options?: {
     actorLabel: options?.actorLabel,
   });
 
+  const mappedErrors = bulkRes.errors.map((e) => ({
+    studentName: e.phone || 'واتساب',
+    error: e.reason,
+  }));
+
   if (!bulkRes.ok) {
+    const reason = bulkRes.errors[0]?.reason || bulkRes.error || 'تعذر إرسال التقارير الأسبوعية لأولياء الأمور.';
     return {
       executed: false,
-      skippedReason: bulkRes.error || 'تعذر إرسال التقارير الأسبوعية لأولياء الأمور.',
+      skippedReason: reason,
       weekKey,
-      totalWithPhone: reportsPayload.length,
-      sentCount: 0,
-      failedCount: reportsPayload.length,
-      errors: [{ studentName: 'الإرسال الجماعي', error: bulkRes.error || 'فشل الاتصال بسيرفر الواتساب.' }],
+      totalWithPhone: bulkRes.totalCount,
+      sentCount: bulkRes.sentCount,
+      failedCount: bulkRes.failedCount,
+      errors: mappedErrors.length > 0 ? mappedErrors : [{ studentName: 'واتساب', error: reason }],
     };
   }
 
@@ -987,11 +1117,13 @@ export async function sendWhatsappWeeklyReportsToParents(options?: {
   return {
     executed: true,
     weekKey,
-    totalWithPhone: reportsPayload.length,
+    totalWithPhone: bulkRes.totalCount,
     sentCount: bulkRes.sentCount,
     failedCount: bulkRes.failedCount,
     errors:
-      bulkRes.failedCount > 0
+      mappedErrors.length > 0
+        ? mappedErrors
+        : bulkRes.failedCount > 0
         ? [{ studentName: 'بعض أولياء الأمور', error: `تعذر إرسال ${bulkRes.failedCount} رسالة.` }]
         : [],
   };

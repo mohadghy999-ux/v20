@@ -483,13 +483,14 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
       const firstErr = r.errors?.[0];
       if (r.sentCount === 0) {
         setError(
-          firstErr
-            ? `${firstErr.studentName}: ${firstErr.error}`
-            : r.skippedReason || 'لا يوجد طلاب مسجل لهم أرقام هواتف أولياء أمور صالحة'
+          firstErr?.error ||
+            r.skippedReason ||
+            'لا يوجد طلاب مسجل لهم أرقام هواتف أولياء أمور صالحة'
         );
       } else {
+        const totalDisplay = r.totalWithPhone || r.sentCount + r.failedCount;
         setNotice(
-          `تم إرسال ${r.sentCount} تقرير أسبوعي عبر واتساب بنجاح` +
+          `تم إرسال (${r.sentCount}/${totalDisplay}) تقرير أسبوعي عبر واتساب بنجاح` +
             (r.failedCount ? ` · فشل ${r.failedCount}` : '')
         );
         if (r.failedCount > 0 && firstErr) {
@@ -499,6 +500,7 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
       onChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إرسال التقارير الأسبوعية على واتساب.');
+      void loadStatus(false);
     } finally {
       setActionLoading(null);
       setSendingStudentId(null);
