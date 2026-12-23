@@ -739,14 +739,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                         يتم إنشاء اسم مستخدم تلقائياً وتفعيل حساب الطالب فوراً دون انتظار موافقة.
                       </div>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div>
+                        <div className="sm:col-span-2">
                           <label className="block text-xs font-bold text-slate-700 mb-1">الاسم الكامل</label>
                           <input
                             type="text"
                             required
                             value={stdFullName}
                             onChange={(e) => setStdFullName(e.target.value)}
-                            className="w-full rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                            className="w-full min-h-[42px] rounded-xl border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
                           />
                         </div>
                         <div className="sm:col-span-2">

@@ -2131,16 +2131,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </header>
 
       <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 flex-col lg:flex-row gap-6 px-3 py-5 sm:px-6">
+        {/* Mobile Drawer Backdrop */}
+        {mobileMenuOpen && (
+          <div
+            className="fixed inset-0 z-30 bg-slate-900/40 backdrop-blur-[2px] lg:hidden"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
         {/* Sidebar */}
         <aside
           className={`${
-            mobileMenuOpen ? 'fixed inset-y-0 right-0 z-40 w-68 bg-white p-4 shadow-xl overflow-y-auto' : 'hidden'
+            mobileMenuOpen
+              ? 'fixed inset-y-0 right-0 z-40 w-72 max-w-[85vw] h-[100dvh] bg-white p-4 shadow-2xl overflow-y-auto overscroll-contain pb-[max(1.5rem,env(safe-area-inset-bottom))]'
+              : 'hidden'
           } lg:block lg:w-64 lg:shrink-0`}
         >
           {mobileMenuOpen && (
             <div className="mb-4 flex items-center justify-between lg:hidden">
               <span className="font-bold text-slate-900">أقسام الإدارة</span>
-              <button type="button" onClick={() => setMobileMenuOpen(false)}>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50"
+                aria-label="إغلاق القائمة"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -2613,24 +2629,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {section === 'students' && (
                 <div className="space-y-6">
                   {!isTeacher && (
-                    <form onSubmit={handleCreateStudent} className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-                      <h2 className="text-base font-bold text-slate-900">إضافة حساب طالب جديد (تفعيل فوري)</h2>
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <input
-                          type="text"
-                          required
-                          placeholder="الاسم الكامل"
-                          value={newStudent.fullName}
-                          onChange={(e) => setNewStudent({ ...newStudent, fullName: e.target.value })}
-                          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                        />
-                        <div className="space-y-1.5 sm:col-span-2">
-                          <label className="block text-[11px] font-bold text-slate-700">
+                    <form
+                      onSubmit={handleCreateStudent}
+                      autoComplete="off"
+                      className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4 shadow-[0_8px_24px_-12px_rgba(15,23,42,0.06)]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-extrabold text-slate-900">
+                            إضافة حساب طالب جديد (تفعيل فوري)
+                          </h2>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            يُنشأ اسم المستخدم وكود الطالب تلقائياً ويُفعّل الحساب فور الحفظ.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-start">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-bold text-slate-700">
+                            الاسم الكامل <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            name="new_student_full_name"
+                            autoComplete="off"
+                            required
+                            minLength={3}
+                            placeholder="اكتب اسم الطالب الثلاثي أو الرباعي"
+                            value={newStudent.fullName}
+                            onChange={(e) => setNewStudent({ ...newStudent, fullName: e.target.value })}
+                            className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-3.5 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-bold text-slate-700">
+                            كلمة المرور (6 أحرف أو أكثر) <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="password"
+                            name="new_student_password"
+                            autoComplete="new-password"
+                            required
+                            minLength={6}
+                            placeholder="أدخل كلمة مرور للطالب"
+                            value={newStudent.password}
+                            onChange={(e) => setNewStudent({ ...newStudent, password: e.target.value })}
+                            className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-3.5 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-bold text-slate-700">
                             {FATHER_PHONE_LABEL} <span className="text-rose-600">*</span>
                           </label>
                           <input
                             type="tel"
                             inputMode="numeric"
+                            name="new_student_father_phone"
+                            autoComplete="off"
                             required
                             dir="ltr"
                             placeholder={PARENT_PHONE_PLACEHOLDER}
@@ -2648,21 +2706,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 setNewStudentPhoneError(PARENT_PHONE_ERROR_MESSAGE);
                               }
                             }}
-                            className={`w-full rounded-lg border px-3 py-2 text-sm font-mono-num focus:outline-none ${
+                            className={`w-full min-h-[42px] rounded-xl border px-3.5 py-2 text-sm font-mono-num focus:bg-white focus:outline-none ${
                               newStudentPhoneError
                                 ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
-                                : 'border-slate-300 focus:border-emerald-600'
+                                : 'border-slate-300 bg-[#F8FAFC] focus:border-emerald-600'
                             }`}
                           />
                           <ParentPhoneNotice error={newStudentPhoneError} />
                         </div>
-                        <div className="space-y-1.5 sm:col-span-2">
-                          <label className="block text-[11px] font-bold text-slate-700">
+
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-bold text-slate-700">
                             {MOTHER_PHONE_LABEL}
                           </label>
                           <input
                             type="tel"
                             inputMode="numeric"
+                            name="new_student_mother_phone"
+                            autoComplete="off"
                             dir="ltr"
                             placeholder={PARENT_PHONE_PLACEHOLDER}
                             title={PARENT_PHONE_ERROR_MESSAGE}
@@ -2679,58 +2740,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 setNewStudentMotherPhoneError(PARENT_PHONE_ERROR_MESSAGE);
                               }
                             }}
-                            className={`w-full rounded-lg border px-3 py-2 text-sm font-mono-num focus:outline-none ${
+                            className={`w-full min-h-[42px] rounded-xl border px-3.5 py-2 text-sm font-mono-num focus:bg-white focus:outline-none ${
                               newStudentMotherPhoneError
                                 ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
-                                : 'border-slate-300 focus:border-emerald-600'
+                                : 'border-slate-300 bg-[#F8FAFC] focus:border-emerald-600'
                             }`}
                           />
                           <ParentPhoneNotice error={newStudentMotherPhoneError} />
                         </div>
-                        <input
-                          type="password"
-                          required
-                          minLength={6}
-                          placeholder="كلمة المرور (6 أحرف+)"
-                          value={newStudent.password}
-                          onChange={(e) => setNewStudent({ ...newStudent, password: e.target.value })}
-                          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                        />
-                        <input
-                          type="number"
-                          placeholder="العمر"
-                          value={newStudent.age}
-                          onChange={(e) => setNewStudent({ ...newStudent, age: e.target.value })}
-                          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                        />
-                        <select
-                          value={newStudent.isKhatem ? 'khatem' : 'not_khatem'}
-                          onChange={(e) => setNewStudent({ ...newStudent, isKhatem: e.target.value === 'khatem' })}
-                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                        >
-                          <option value="not_khatem">غير خاتم (ماضي ولوح)</option>
-                          <option value="khatem">خاتم للقرآن الكريم (ماضي فقط)</option>
-                        </select>
-                        <select
-                          value={newStudent.groupId}
-                          onChange={(e) => setNewStudent({ ...newStudent, groupId: e.target.value })}
-                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                        >
-                          <option value="">بدون حلقة</option>
-                          {data.groups.map((g) => (
-                            <option key={g.id} value={g.id}>
-                              {g.name}
-                            </option>
-                          ))}
-                        </select>
+
+                        <div className="sm:col-span-2 grid grid-cols-1 gap-4 sm:grid-cols-3 items-start">
+                          <div className="space-y-1.5">
+                            <label className="block text-xs font-bold text-slate-700">العمر</label>
+                            <input
+                              type="number"
+                              min={4}
+                              max={99}
+                              inputMode="numeric"
+                              placeholder="العمر"
+                              value={newStudent.age}
+                              onChange={(e) => setNewStudent({ ...newStudent, age: e.target.value })}
+                              className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-3.5 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="block text-xs font-bold text-slate-700">مستوى الحفظ</label>
+                            <select
+                              value={newStudent.isKhatem ? 'khatem' : 'not_khatem'}
+                              onChange={(e) => setNewStudent({ ...newStudent, isKhatem: e.target.value === 'khatem' })}
+                              className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-3.5 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                            >
+                              <option value="not_khatem">غير خاتم (ماضي ولوح)</option>
+                              <option value="khatem">خاتم للقرآن الكريم (ماضي فقط)</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="block text-xs font-bold text-slate-700">الحلقة</label>
+                            <select
+                              value={newStudent.groupId}
+                              onChange={(e) => setNewStudent({ ...newStudent, groupId: e.target.value })}
+                              className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-3.5 py-2 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                            >
+                              <option value="">بدون حلقة</option>
+                              {data.groups.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
                       </div>
-                      <button
-                        type="submit"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-900 cursor-pointer"
-                      >
-                        <Plus className="h-4 w-4" />
-                        إنشاء وتفعيل الطالب
-                      </button>
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="submit"
+                          className="el-btn-press inline-flex w-full sm:w-auto min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-emerald-800 cursor-pointer"
+                        >
+                          <Plus className="h-4 w-4" />
+                          إنشاء وتفعيل الطالب
+                        </button>
+                      </div>
                     </form>
                   )}
 
@@ -2847,8 +2917,202 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {data.students.length === 0 ? (
                       <p className="text-sm text-slate-500">لا يوجد طلاب مسجلون حتى الآن.</p>
                     ) : (
-                      <div className="overflow-x-auto w-full max-w-full">
-                        <table className="w-full text-right text-sm">
+                      <>
+                        {/* Mobile-First Touch Cards */}
+                        <div className="space-y-3 md:hidden">
+                          {data.students
+                            .filter((st) => {
+                              const q = studentSearch.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                st.full_name.toLowerCase().includes(q) ||
+                                st.student_code.toLowerCase().includes(q) ||
+                                st.username.toLowerCase().includes(q)
+                              );
+                            })
+                            .map((st) => {
+                              const todayRec = data.todayAttendance.find((a) => a.student_id === st.id);
+                              const isLate = todayRec?.status === 'present' && Boolean(todayRec?.is_late);
+                              const isPresent = todayRec?.status === 'present';
+                              const isAbsent = todayRec?.status === 'absent';
+                              const isExcused = todayRec?.status === 'excused';
+                              const isBusy = quickAttLoadingId === st.id;
+                              const pendingCount = (data.studentWirds || []).filter(
+                                (w) => w.student_id === st.id && w.status === 'pending'
+                              ).length;
+
+                              return (
+                                <div
+                                  key={`mob-${st.id}`}
+                                  onClick={() => openStudentWirdPanel(st)}
+                                  className="rounded-2xl border border-slate-200/90 bg-slate-50/40 p-3.5 space-y-3 active:bg-sky-50/70 transition cursor-pointer"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-extrabold text-sm text-slate-900">
+                                          {st.full_name}
+                                        </span>
+                                        {pendingCount > 0 && (
+                                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                            {pendingCount} للتسميع
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="mt-0.5 text-[11px] text-slate-400 font-mono-num" dir="ltr">
+                                        {st.student_code} · {st.username}
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                        st.is_khatem
+                                          ? 'bg-emerald-50 text-emerald-700'
+                                          : 'bg-sky-50 text-[#0086BA]'
+                                      }`}
+                                    >
+                                      {st.is_khatem ? 'خاتم' : 'غير خاتم'}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white rounded-xl border border-slate-100 px-3 py-2">
+                                    <span className="text-slate-600 font-medium">
+                                      {st.group_name || 'بدون حلقة'}
+                                    </span>
+                                    <div className="flex items-center gap-2 font-mono-num">
+                                      <span className="font-extrabold text-amber-700">
+                                        ليدر: {st.points_balance}
+                                      </span>
+                                      <span className="font-bold text-emerald-700">
+                                        جوائز: {st.reward_points_balance ?? st.points_balance}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    className="grid grid-cols-4 gap-1.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleQuickAttendance(st.id, 'present')}
+                                      className={`min-h-[38px] rounded-xl text-xs font-bold transition cursor-pointer ${
+                                        isPresent
+                                          ? 'bg-emerald-600 text-white shadow-2xs'
+                                          : 'bg-emerald-50 text-emerald-800'
+                                      }`}
+                                    >
+                                      حاضر
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleQuickAttendance(st.id, 'absent')}
+                                      className={`min-h-[38px] rounded-xl text-xs font-bold transition cursor-pointer ${
+                                        isAbsent
+                                          ? 'bg-rose-600 text-white shadow-2xs'
+                                          : 'bg-rose-50 text-rose-700'
+                                      }`}
+                                    >
+                                      غائب
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleQuickAttendance(st.id, 'excused')}
+                                      className={`min-h-[38px] rounded-xl text-xs font-bold transition cursor-pointer ${
+                                        isExcused
+                                          ? 'bg-amber-600 text-white shadow-2xs'
+                                          : 'bg-amber-50 text-amber-800'
+                                      }`}
+                                    >
+                                      بعذر
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleQuickAttendance(st.id, 'late')}
+                                      className={`min-h-[38px] rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                                        isLate
+                                          ? 'bg-orange-600 text-white shadow-2xs'
+                                          : 'bg-orange-50 text-orange-800 border border-orange-200/70'
+                                      }`}
+                                    >
+                                      {isLate ? 'متأخر ✓' : 'متأخر'}
+                                    </button>
+                                  </div>
+
+                                  <div
+                                    className="flex flex-wrap items-center gap-1.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => openStudentWirdPanel(st)}
+                                      className="flex-1 min-w-[130px] inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl bg-[#00A8E8] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                                    >
+                                      <BookOpen className="h-3.5 w-3.5" />
+                                      الماضي والتسميع
+                                    </button>
+                                    {isTeam && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onStartImpersonation(st.id, impersonateReason)}
+                                        className="min-h-[38px] rounded-xl bg-emerald-50 border border-emerald-200 px-3 text-xs font-bold text-emerald-900 cursor-pointer"
+                                      >
+                                        معاينة
+                                      </button>
+                                    )}
+                                    {!isTeacher &&
+                                      String(st.phone || '').replace(/[^\d]/g, '').length >= 10 &&
+                                      telegramStatus?.settings.effective_server_url && (
+                                        <button
+                                          type="button"
+                                          disabled={sendingTelegramStudentId === st.id}
+                                          onClick={() => void handleSendTelegramStudentReport(st.id, st.full_name)}
+                                          className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                                        >
+                                          <Send className="h-3 w-3" />
+                                          {sendingTelegramStudentId === st.id ? '...' : 'واتساب'}
+                                        </button>
+                                      )}
+                                    {!isTeacher && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUserStatus(st.id, st.status === 'active' ? 'suspended' : 'active')
+                                        }
+                                        className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 cursor-pointer"
+                                      >
+                                        {st.status === 'active' ? 'إيقاف' : 'تفعيل'}
+                                      </button>
+                                    )}
+                                    {isTeam && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setDeleteStudentTarget({
+                                            id: st.id,
+                                            full_name: st.full_name,
+                                            student_code: st.student_code,
+                                            username: st.username,
+                                          })
+                                        }
+                                        className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-rose-50 border border-rose-200 px-3 text-xs font-bold text-rose-700 cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        حذف
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+
+                        {/* Desktop Table */}
+                        <div className="hidden md:block overflow-x-auto w-full max-w-full">
+                          <table className="w-full text-right text-sm">
                           <thead className="border-b border-slate-200 text-xs text-slate-500">
                             <tr>
                               <th className="py-2.5 px-3">الطالب (اضغط للدخول والتسميع)</th>
@@ -3075,8 +3339,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 );
                               })}
                           </tbody>
-                        </table>
-                      </div>
+                          </table>
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>

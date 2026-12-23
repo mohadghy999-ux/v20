@@ -670,16 +670,25 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       </header>
 
       <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 flex-col lg:flex-row">
+        {/* Mobile Drawer Backdrop */}
+        {mobileMenuOpen && (
+          <div
+            className="fixed inset-0 z-30 bg-slate-900/40 backdrop-blur-[2px] lg:hidden"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+
         {/* Right Calm White Sidebar */}
         <aside
           className={`${
             mobileMenuOpen
-              ? 'fixed inset-y-0 right-0 z-40 flex w-64 flex-col bg-white p-5 shadow-2xl'
+              ? 'fixed inset-y-0 right-0 z-40 flex w-72 max-w-[85vw] h-[100dvh] flex-col bg-white p-5 shadow-2xl overflow-y-auto overscroll-contain pb-[max(1.5rem,env(safe-area-inset-bottom))]'
               : 'hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-l lg:border-slate-100 lg:bg-white/95 lg:p-5 lg:sticky lg:top-0 lg:h-screen'
           }`}
         >
           <div className="flex items-center justify-between pb-5 border-b border-slate-100">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-emerald-200 bg-emerald-50 shadow-xs">
                 <img
                   src="/assets/aistudio/image_6d330e7c.png"
@@ -698,7 +707,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               </div>
             </div>
             {mobileMenuOpen && (
-              <button type="button" onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-500">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 lg:hidden"
+                aria-label="إغلاق القائمة"
+              >
                 <X className="h-5 w-5" />
               </button>
             )}
