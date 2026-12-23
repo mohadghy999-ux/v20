@@ -6079,10 +6079,15 @@ export function registerRoutes(app: Express): void {
   app.patch(
     '/api/account/profile',
     authenticate,
-    requireRoles('student', 'teacher', 'sheikh'),
+    requireRoles('student', 'teacher', 'sheikh', 'team'),
     ah(async (req: AuthenticatedRequest, res) => {
-      const userId = req.auth!.userId!;
-      const role = req.auth!.role;
+      const isTeamImpersonating = req.auth!.role === 'team';
+      if (isTeamImpersonating && !req.auth!.impersonation?.studentId) {
+        res.status(403).json({ error: 'لا توجد جلسة معاينة طالب نشطة حالياً.' });
+        return;
+      }
+      const userId = isTeamImpersonating ? req.auth!.impersonation!.studentId : req.auth!.userId!;
+      const role = isTeamImpersonating ? 'student' : req.auth!.role;
       const {
         fullName,
         phone,
@@ -6111,7 +6116,7 @@ export function registerRoutes(app: Express): void {
         experience_years: number | null;
       }>('SELECT * FROM users WHERE id = ?', userId);
 
-      if (!existing) {
+      if (!existing || (isTeamImpersonating && existing.role !== 'student')) {
         res.status(404).json({ error: 'الحساب غير موجود.' });
         return;
       }
@@ -6245,13 +6250,16 @@ export function registerRoutes(app: Express): void {
       }
 
       await logAudit({
-        actorType: role,
-        actorId: userId,
-        actorLabel: nextName,
-        action: 'profile_updated_self',
+        actorType: req.auth!.role,
+        actorId: req.auth!.userId || req.auth!.teamSessionId,
+        actorLabel: isTeamImpersonating ? req.auth!.label : nextName,
+        action: isTeamImpersonating ? 'profile_updated_by_team_impersonation' : 'profile_updated_self',
         targetType: 'user',
         targetId: userId,
-        details: 'تحديث بيانات الحساب الشخصي بدون كلمة مرور',
+        details: isTeamImpersonating
+          ? `تحديث بيانات الطالب (${nextName}) من وضع المعاينة`
+          : 'تحديث بيانات الحساب الشخصي بدون كلمة مرور',
+        impersonationSessionId: req.auth!.impersonation?.sessionId ?? null,
       });
 
       const updatedUser = await db.get(
@@ -6262,6 +6270,7 @@ export function registerRoutes(app: Express): void {
         userId
       );
 
+      broadcastCommunityEvent('platform:data_changed', { reason: 'account_profile_updated', studentId: userId });
       res.json({ ok: true, user: updatedUser });
     })
   );
@@ -6272,15 +6281,16 @@ export function registerRoutes(app: Express): void {
   app.post(
     '/api/account/password',
     authenticate,
-    requireRoles('student', 'teacher', 'sheikh'),
+    requireRoles('student', 'teacher', 'sheikh', 'team'),
     ah(async (req: AuthenticatedRequest, res) => {
-      if (req.auth?.impersonation) {
-        res.status(403).json({ error: 'غير مسموح بتغيير كلمة المرور أثناء وضع المعاينة.' });
+      const isTeamImpersonating = req.auth!.role === 'team';
+      if (isTeamImpersonating && !req.auth!.impersonation?.studentId) {
+        res.status(403).json({ error: 'لا توجد جلسة معاينة طالب نشطة حالياً.' });
         return;
       }
 
-      const userId = req.auth!.userId!;
-      const role = req.auth!.role;
+      const userId = isTeamImpersonating ? req.auth!.impersonation!.studentId : req.auth!.userId!;
+      const role = isTeamImpersonating ? 'student' : req.auth!.role;
       const isStudent = role === 'student';
       const { currentPassword, newPassword, confirmPassword } = req.body || {};
 
@@ -6301,11 +6311,11 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
-      const existing = await db.get<{ id: number; full_name: string; password_hash: string }>(
-        'SELECT id, full_name, password_hash FROM users WHERE id = ?',
+      const existing = await db.get<{ id: number; role: string; full_name: string; password_hash: string }>(
+        'SELECT id, role, full_name, password_hash FROM users WHERE id = ?',
         userId
       );
-      if (!existing) {
+      if (!existing || (isTeamImpersonating && existing.role !== 'student')) {
         res.status(404).json({ error: 'الحساب غير موجود.' });
         return;
       }
@@ -6325,7 +6335,13 @@ export function registerRoutes(app: Express): void {
         userId
       );
 
-      if (req.rawSessionToken) {
+      if (isTeamImpersonating) {
+        await db.run(
+          'UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+          now,
+          userId
+        );
+      } else if (req.rawSessionToken) {
         const currentTokenHash = hashToken(req.rawSessionToken);
         await db.run(
           'UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL',
@@ -6336,13 +6352,16 @@ export function registerRoutes(app: Express): void {
       }
 
       await logAudit({
-        actorType: role,
-        actorId: userId,
-        actorLabel: existing.full_name,
-        action: 'password_changed_self',
+        actorType: req.auth!.role,
+        actorId: req.auth!.userId || req.auth!.teamSessionId,
+        actorLabel: isTeamImpersonating ? req.auth!.label : existing.full_name,
+        action: isTeamImpersonating ? 'password_changed_by_team_impersonation' : 'password_changed_self',
         targetType: 'user',
         targetId: userId,
-        details: 'تحديث كلمة المرور من إعدادات الحساب الشخصي',
+        details: isTeamImpersonating
+          ? `تغيير كلمة مرور الطالب (${existing.full_name}) من وضع المعاينة`
+          : 'تحديث كلمة المرور من إعدادات الحساب الشخصي',
+        impersonationSessionId: req.auth!.impersonation?.sessionId ?? null,
       });
 
       res.json({ ok: true, message: 'تم تغيير كلمة المرور بنجاح.' });

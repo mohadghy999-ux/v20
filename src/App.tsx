@@ -391,13 +391,20 @@ export default function App() {
 
   const handleUpdateSessionUser = (updatedUser: AuthUser) => {
     setSession((prev) => {
-      const next = prev
+      if (!prev) return prev;
+      const next = prev.impersonation
         ? {
+            ...prev,
+            impersonation: {
+              ...prev.impersonation,
+              studentName: updatedUser.full_name,
+            },
+          }
+        : {
             ...prev,
             label: updatedUser.full_name,
             user: updatedUser,
-          }
-        : prev;
+          };
       saveCachedSessionHint(next);
       return next;
     });

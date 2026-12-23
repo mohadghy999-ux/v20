@@ -476,7 +476,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       if (onUpdateUser && res.user) {
         onUpdateUser(res.user);
       }
-      setToast('تم تحديث بيانات حسابك بنجاح دون الحاجة لكلمة مرور.');
+      setToast(
+        isImpersonated
+          ? 'تم تحديث بيانات حساب الطالب بنجاح.'
+          : 'تم تحديث بيانات حسابك بنجاح دون الحاجة لكلمة مرور.'
+      );
       await loadDashboard();
     } catch (err) {
       setToast(err instanceof Error ? err.message : 'تعذر تحديث الحساب.');
@@ -549,16 +553,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       icon: <Bell className="h-4 w-4" />,
       pillBadgeBg: 'bg-orange-100 text-orange-700',
     },
-    ...(!isImpersonated
-      ? [
-          {
-            id: 'profile' as StudentTab,
-            label: 'حسابي',
-            icon: <UserCog className="h-4 w-4" />,
-            pillBadgeBg: 'bg-slate-100 text-slate-700',
-          },
-        ]
-      : []),
+    {
+      id: 'profile',
+      label: 'حسابي',
+      icon: <UserCog className="h-4 w-4" />,
+      pillBadgeBg: 'bg-slate-100 text-slate-700',
+    },
   ];
 
   const presentCount = data?.attendance.filter((a) => a.status === 'present').length ?? 0;
@@ -1901,16 +1901,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               )}
 
               {/* SELF PROFILE & PASSWORD CHANGE (حسابي) */}
-              {activeTab === 'profile' && !isImpersonated && (
+              {activeTab === 'profile' && (
                 <div className="space-y-5">
                   <form
                     onSubmit={handleSaveProfile}
                     className="rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)] space-y-4 max-w-2xl"
                   >
                     <div>
-                      <h2 className="text-base font-extrabold text-slate-900">تعديل بيانات حسابي</h2>
+                      <h2 className="text-base font-extrabold text-slate-900">
+                        {isImpersonated ? 'تعديل بيانات حساب الطالب' : 'تعديل بيانات حسابي'}
+                      </h2>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        يمكنك تعديل أي بيانات في حسابك مباشرة وحفظها بدون الحاجة لإدخال كلمة المرور.
+                        {isImpersonated
+                          ? 'يمكنك تعديل بيانات الطالب وحفظها مباشرة من وضع المعاينة وتُوثَّق في سجل التدقيق.'
+                          : 'يمكنك تعديل أي بيانات في حسابك مباشرة وحفظها بدون الحاجة لإدخال كلمة المرور.'}
                       </p>
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
