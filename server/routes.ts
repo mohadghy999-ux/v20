@@ -86,12 +86,14 @@ import {
   verifyTelegramWebhookSecret,
 } from './telegram.ts';
 import {
+  checkWhatsappConnectionStatus,
   fetchWhatsappGroups,
   getEffectiveWhatsappGroupId,
   getEffectiveWhatsappServerUrl,
   getWhatsappStatusPayload,
   isValidWhatsappGroupId,
   normalizeWhatsappServerUrl,
+  requestWhatsappPairingCode,
   runScheduledWhatsappCron,
   sendWhatsappDailyAbsenceReport,
   sendWhatsappGroupMessage,
@@ -7803,6 +7805,38 @@ export function registerRoutes(app: Express): void {
   app.post('/api/admin/whatsapp/setup', authenticate, requireRoles('sheikh', 'team'), saveWhatsappSettingsHandler);
   app.patch('/api/admin/whatsapp/settings', authenticate, requireRoles('sheikh', 'team'), saveWhatsappSettingsHandler);
   app.put('/api/admin/whatsapp/settings', authenticate, requireRoles('sheikh', 'team'), saveWhatsappSettingsHandler);
+
+  app.get(
+    '/api/whatsapp/status',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (_req, res) => {
+      const result = await checkWhatsappConnectionStatus();
+      res.status(result.ok ? 200 : 400).json(result);
+    })
+  );
+
+  app.post(
+    '/api/whatsapp/pair',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const phone = typeof req.body?.phone === 'string' ? req.body.phone : String(req.body?.phone ?? '');
+      const result = await requestWhatsappPairingCode({
+        phone,
+        serverUrlInput:
+          typeof req.body?.whatsapp_server_url === 'string'
+            ? req.body.whatsapp_server_url
+            : undefined,
+        apiSecretInput:
+          typeof req.body?.whatsapp_api_secret === 'string'
+            ? req.body.whatsapp_api_secret
+            : undefined,
+        actorLabel: req.auth!.label,
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    })
+  );
 
   app.post(
     '/api/admin/whatsapp/groups',

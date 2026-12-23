@@ -363,7 +363,7 @@ export async function fetchWhatsappGroups(options?: {
       method: 'GET',
       headers: buildBridgeHeaders(apiSecret, false),
     },
-    15_000
+    58_000
   );
 
   if (!resp.ok) {
@@ -371,6 +371,19 @@ export async function fetchWhatsappGroups(options?: {
   }
 
   const rawData = (await resp.json().catch(() => null)) as unknown;
+  if (
+    rawData &&
+    typeof rawData === 'object' &&
+    !Array.isArray(rawData) &&
+    (rawData as { success?: unknown }).success === false
+  ) {
+    const bridgeErr =
+      typeof (rawData as { error?: unknown }).error === 'string' &&
+      String((rawData as { error: string }).error).trim()
+        ? String((rawData as { error: string }).error).trim()
+        : 'تعذر جلب جروبات الواتساب من السيرفر.';
+    throw new Error(bridgeErr);
+  }
   const rawList = Array.isArray(rawData)
     ? rawData
     : rawData && typeof rawData === 'object' && Array.isArray((rawData as { groups?: unknown[] }).groups)
@@ -413,6 +426,212 @@ export async function fetchWhatsappGroups(options?: {
   return { ok: true, groups, serverUrl };
 }
 
+export async function checkWhatsappConnectionStatus(options?: {
+  serverUrlInput?: string;
+  apiSecretInput?: string;
+}): Promise<{
+  ok: boolean;
+  connected: boolean;
+  phone?: string;
+  error?: string;
+  status?: number;
+}> {
+  const settings = await getMessagingSettings();
+  let serverUrl = getEffectiveWhatsappServerUrl(settings);
+  if (typeof options?.serverUrlInput === 'string' && options.serverUrlInput.trim()) {
+    const check = normalizeWhatsappServerUrl(options.serverUrlInput);
+    if (!check.ok || !check.url) {
+      return {
+        ok: false,
+        connected: false,
+        error: check.error || 'رابط سيرفر الواتساب غير صالح.',
+      };
+    }
+    serverUrl = check.url;
+  }
+
+  if (!serverUrl) {
+    return {
+      ok: false,
+      connected: false,
+      error: 'يرجى إدخال وحفظ رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) أولاً.',
+    };
+  }
+
+  const apiSecret =
+    typeof options?.apiSecretInput === 'string' && options.apiSecretInput.trim()
+      ? options.apiSecretInput.trim()
+      : getEffectiveWhatsappApiSecret(settings);
+
+  try {
+    const resp = await fetchBridgeWithTimeout(
+      `${serverUrl}/status`,
+      {
+        method: 'GET',
+        headers: buildBridgeHeaders(apiSecret, false),
+      },
+      55_000
+    );
+
+    if (!resp.ok) {
+      const errMsg = await readBridgeErrorMessage(resp, 'تعذر فحص حالة اتصال سيرفر الواتساب');
+      return { ok: false, connected: false, error: errMsg, status: resp.status };
+    }
+
+    const body = (await resp.json().catch(() => ({}))) as {
+      success?: boolean;
+      connected?: boolean;
+      phone?: unknown;
+      error?: unknown;
+    };
+
+    const connected = Boolean(body.connected === true);
+    const rawPhone =
+      typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : undefined;
+    const errorMsg =
+      !connected && typeof body.error === 'string' && body.error.trim()
+        ? body.error.trim()
+        : undefined;
+
+    return {
+      ok: true,
+      connected,
+      phone: rawPhone,
+      error: errorMsg,
+      status: resp.status,
+    };
+  } catch (err) {
+    const msg =
+      err instanceof Error
+        ? err.name === 'AbortError'
+          ? 'انتهت مهلة فحص الاتصال بسيرفر الواتساب.'
+          : err.message
+        : 'تعذر الاتصال بسيرفر الواتساب.';
+    return { ok: false, connected: false, error: msg };
+  }
+}
+
+export async function requestWhatsappPairingCode(params: {
+  phone: string;
+  serverUrlInput?: string;
+  apiSecretInput?: string;
+  actorLabel?: string;
+}): Promise<{
+  ok: boolean;
+  connected: boolean;
+  code?: string;
+  phone?: string;
+  error?: string;
+  status?: number;
+}> {
+  const settings = await getMessagingSettings();
+  let serverUrl = getEffectiveWhatsappServerUrl(settings);
+  if (typeof params.serverUrlInput === 'string' && params.serverUrlInput.trim()) {
+    const check = normalizeWhatsappServerUrl(params.serverUrlInput);
+    if (!check.ok || !check.url) {
+      return {
+        ok: false,
+        connected: false,
+        error: check.error || 'رابط سيرفر الواتساب غير صالح.',
+      };
+    }
+    serverUrl = check.url;
+  }
+
+  if (!serverUrl) {
+    return {
+      ok: false,
+      connected: false,
+      error: 'يرجى إدخال وحفظ رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) أولاً.',
+    };
+  }
+
+  const normalizedPhone = normalizeBridgeParentPhone(params.phone);
+  if (!/^01[0125]\d{8}$/.test(normalizedPhone)) {
+    return {
+      ok: false,
+      connected: false,
+      error: 'رقم غير صحيح، يجب إدخال رقم موبايل مصري مكون من 11 رقماً ويبدأ بـ 01.',
+    };
+  }
+
+  const apiSecret =
+    typeof params.apiSecretInput === 'string' && params.apiSecretInput.trim()
+      ? params.apiSecretInput.trim()
+      : getEffectiveWhatsappApiSecret(settings);
+
+  try {
+    const resp = await fetchBridgeWithTimeout(
+      `${serverUrl}/pair`,
+      {
+        method: 'POST',
+        headers: buildBridgeHeaders(apiSecret, true),
+        body: JSON.stringify({ phone: normalizedPhone }),
+      },
+      55_000
+    );
+
+    if (!resp.ok) {
+      const errMsg = await readBridgeErrorMessage(resp, 'تعذر طلب كود ربط الواتساب');
+      return { ok: false, connected: false, error: errMsg, status: resp.status };
+    }
+
+    const body = (await resp.json().catch(() => ({}))) as {
+      success?: boolean;
+      connected?: boolean;
+      code?: unknown;
+      phone?: unknown;
+      error?: unknown;
+    };
+
+    if (body.success === false) {
+      const errMsg =
+        typeof body.error === 'string' && body.error.trim()
+          ? body.error.trim()
+          : 'تعذر طلب كود ربط الواتساب من السيرفر.';
+      return { ok: false, connected: false, error: errMsg, status: resp.status };
+    }
+
+    const connected = Boolean(body.connected === true);
+    const code =
+      typeof body.code === 'string' && body.code.trim() ? body.code.trim() : undefined;
+    const returnedPhone =
+      typeof body.phone === 'string' && body.phone.trim()
+        ? body.phone.trim()
+        : normalizedPhone;
+
+    if (params.actorLabel) {
+      await logAudit({
+        actorType: 'system',
+        actorId: null,
+        actorLabel: params.actorLabel,
+        action: connected ? 'whatsapp_paired' : 'whatsapp_pairing_code_requested',
+        targetType: 'whatsapp_settings',
+        targetId: 1,
+        details: connected
+          ? `تم ربط الواتساب بنجاح برقم ${returnedPhone}`
+          : `تم طلب كود ربط واتساب للرقم ${normalizedPhone}`,
+      }).catch(() => undefined);
+    }
+
+    return {
+      ok: true,
+      connected,
+      code,
+      phone: returnedPhone,
+      status: resp.status,
+    };
+  } catch (err) {
+    const msg =
+      err instanceof Error
+        ? err.name === 'AbortError'
+          ? 'انتهت مهلة طلب كود الربط (55 ثانية). تحقق من حالة الاتصال ثم أعد المحاولة.'
+          : err.message
+        : 'تعذر الاتصال بسيرفر الواتساب.';
+    return { ok: false, connected: false, error: msg };
+  }
+}
+
 export async function sendWhatsappGroupMessage(params: {
   groupId: string;
   message: string;
@@ -451,11 +670,28 @@ export async function sendWhatsappGroupMessage(params: {
           message: params.message,
         }),
       },
-      20_000
+      58_000
     );
 
     if (!resp.ok) {
       const errMsg = await readBridgeErrorMessage(resp, 'فشل إرسال الرسالة لجروب الواتساب');
+      await logMessagingMessage({
+        jobType: params.jobType,
+        recipient: groupId,
+        recipientName: params.recipientName ?? 'جروب الواتساب',
+        messageBody: params.message,
+        status: 'failed',
+        errorMessage: errMsg,
+      }).catch(() => undefined);
+      return { ok: false, error: errMsg, status: resp.status };
+    }
+
+    const groupBody = (await resp.json().catch(() => null)) as { success?: boolean; error?: unknown } | null;
+    if (groupBody && groupBody.success === false) {
+      const errMsg =
+        typeof groupBody.error === 'string' && groupBody.error.trim()
+          ? groupBody.error.trim()
+          : 'فشل إرسال الرسالة لجروب الواتساب';
       await logMessagingMessage({
         jobType: params.jobType,
         recipient: groupId,
@@ -554,7 +790,7 @@ export async function sendWhatsappBulkParents(params: {
           reports: validReports,
         }),
       },
-      45_000
+      62_000
     );
 
     if (!resp.ok) {
@@ -610,7 +846,13 @@ export async function sendWhatsappBulkParents(params: {
                   ? obj.message.trim()
                   : '';
               const phoneCandidate =
-                typeof obj.phone === 'string' && obj.phone.trim() ? obj.phone.trim() : undefined;
+                typeof obj.phone === 'string' && obj.phone.trim()
+                  ? obj.phone.trim()
+                  : typeof obj.num === 'string' && obj.num.trim()
+                  ? obj.num.trim()
+                  : typeof obj.rawPhone === 'string' && obj.rawPhone.trim()
+                  ? obj.rawPhone.trim()
+                  : undefined;
               if (reasonCandidate) {
                 return { phone: phoneCandidate, reason: reasonCandidate };
               }

@@ -6,17 +6,18 @@ import {
   Clock,
   Copy,
   Edit3,
-  ExternalLink,
   FileText,
   KeyRound,
   Link2,
   Loader2,
   MessageCircle,
-  QrCode,
   RefreshCw,
   Send,
   Server,
+  Smartphone,
   Users,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -25,6 +26,12 @@ import {
   to12HourParts,
   to24Hour,
 } from '../lib/api';
+import {
+  formatParentPhoneInput,
+  isValidEgyptianMobile,
+  PARENT_PHONE_ERROR_MESSAGE,
+  PARENT_PHONE_PLACEHOLDER,
+} from '../lib/phone';
 import type {
   DailyAbsencePreview,
   WhatsappBridgeStatusPayload,
@@ -54,20 +61,6 @@ const WEEK_DAYS = [
   { value: 5, label: 'الجمعة' },
   { value: 6, label: 'السبت' },
 ];
-
-function buildSafeQrUrl(rawServerUrl: string): string | null {
-  const trimmed = String(rawServerUrl || '').trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    if (parsed.username || parsed.password) return null;
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${cleanPath}/qr`;
-  } catch {
-    return null;
-  }
-}
 
 export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
   students,
@@ -100,6 +93,17 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
     initialStatus?.cachedGroups || []
   );
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
+
+  // Integrated WhatsApp Live Connection & Phone Pairing State
+  const [connState, setConnState] = useState<{
+    status: 'unknown' | 'connected' | 'disconnected';
+    phone?: string;
+    error?: string;
+  }>({ status: 'unknown' });
+  const [pairPhone, setPairPhone] = useState('');
+  const [pairError, setPairError] = useState<string | null>(null);
+  const [pairingCode, setPairingCode] = useState<string | null>(null);
+  const [copiedPairCode, setCopiedPairCode] = useState(false);
 
   // Automated Schedule State
   const [dailyEnabled, setDailyEnabled] = useState(
@@ -195,10 +199,6 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
     () => whatsappServerUrl.trim() || statusData?.settings.effective_server_url || '',
     [whatsappServerUrl, statusData?.settings.effective_server_url]
   );
-  const safeQrUrl = useMemo(
-    () => buildSafeQrUrl(effectiveServerUrl) || buildSafeQrUrl(statusData?.settings.qr_page_url || ''),
-    [effectiveServerUrl, statusData?.settings.qr_page_url]
-  );
   const hasServerUrl = Boolean(statusData?.settings.effective_server_url);
   const hasApiSecret = Boolean(statusData?.settings.hasWhatsappApiSecret);
   const liveWhatsappEnabled = Boolean(statusData?.settings.whatsapp_enabled);
@@ -252,6 +252,140 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
     }
   };
 
+  const handleCheckConnectionStatus = useCallback(async (silent = false) => {
+    setActionLoading('check_connection');
+    if (!silent) {
+      setError(null);
+      setNotice(null);
+    }
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        connected: boolean;
+        phone?: string;
+        error?: string;
+      }>('/api/whatsapp/status', {
+        method: 'GET',
+        timeoutMs: 60_000,
+        retryOnTimeout: false,
+      });
+      if (res.connected) {
+        setConnState({
+          status: 'connected',
+          phone: res.phone || undefined,
+          error: undefined,
+        });
+        setPairingCode(null);
+        setPairError(null);
+        if (!silent) {
+          setNotice(
+            res.phone
+              ? `متصل بنجاح بحساب واتساب (${res.phone}) ✓`
+              : 'متصل بنجاح بسيرفر الواتساب ✓'
+          );
+        }
+      } else {
+        setConnState({
+          status: 'disconnected',
+          phone: undefined,
+          error: res.error || undefined,
+        });
+        if (!silent && res.error) {
+          setError(res.error);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر فحص حالة اتصال سيرفر الواتساب.';
+      setConnState({
+        status: 'disconnected',
+        phone: undefined,
+        error: msg,
+      });
+      if (!silent) {
+        setError(msg);
+      }
+    } finally {
+      setActionLoading(null);
+    }
+  }, []);
+
+  const handleRequestPairingCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPairError(null);
+    setError(null);
+    setNotice(null);
+
+    const formatted = formatParentPhoneInput(pairPhone);
+    setPairPhone(formatted);
+    if (!isValidEgyptianMobile(formatted)) {
+      setPairError(PARENT_PHONE_ERROR_MESSAGE);
+      return;
+    }
+
+    setActionLoading('pair_phone');
+    setPairingCode(null);
+    setCopiedPairCode(false);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        connected: boolean;
+        code?: string;
+        phone?: string;
+        error?: string;
+      }>('/api/whatsapp/pair', {
+        method: 'POST',
+        timeoutMs: 62_000,
+        retryOnTimeout: false,
+        body: JSON.stringify({
+          phone: formatted,
+          whatsapp_server_url: whatsappServerUrl.trim() || undefined,
+          whatsapp_api_secret: whatsappApiSecret.trim() || undefined,
+        }),
+      });
+
+      if (res.connected) {
+        setConnState({
+          status: 'connected',
+          phone: res.phone || formatted,
+          error: undefined,
+        });
+        setPairingCode(null);
+        setNotice(
+          res.phone
+            ? `تم ربط الواتساب بنجاح برقم (${res.phone}) ✓`
+            : 'تم ربط الواتساب بنجاح ✓'
+        );
+        void handleCheckConnectionStatus(true);
+      } else if (res.code) {
+        setPairingCode(res.code);
+        setConnState({
+          status: 'disconnected',
+          error: undefined,
+        });
+        setNotice('تم إنشاء كود الربط بنجاح — أدخله في تطبيق واتساب على هاتفك فوراً.');
+      } else {
+        setPairError(res.error || 'لم يرجع السيرفر كود ربط. تحقق من حالة الاتصال وأعد المحاولة.');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر طلب كود ربط الواتساب.';
+      setPairError(msg);
+      setError(msg);
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleCopyPairingCode = async () => {
+    if (!pairingCode) return;
+    try {
+      await navigator.clipboard.writeText(pairingCode);
+      setCopiedPairCode(true);
+      window.setTimeout(() => setCopiedPairCode(false), 2500);
+    } catch {
+      setPairError('تعذر النسخ التلقائي — يمكنك تحديد الكود ونسخه يدوياً.');
+    }
+  };
+
   const handleFetchGroups = async () => {
     setActionLoading('fetch_groups');
     setError(null);
@@ -265,6 +399,8 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
         }
       >('/api/admin/whatsapp/groups', {
         method: 'POST',
+        timeoutMs: 65_000,
+        retryOnTimeout: false,
         body: JSON.stringify({
           whatsapp_server_url: whatsappServerUrl.trim() || undefined,
           whatsapp_api_secret: whatsappApiSecret.trim() || undefined,
@@ -299,6 +435,8 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
         }
       >('/api/admin/whatsapp/test-group', {
         method: 'POST',
+        timeoutMs: 65_000,
+        retryOnTimeout: false,
         body: JSON.stringify({
           whatsapp_server_url: whatsappServerUrl.trim() || undefined,
           whatsapp_api_secret: whatsappApiSecret.trim() || undefined,
@@ -438,7 +576,11 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
             error?: string;
           };
         }
-      >('/api/admin/whatsapp/send-daily-absence', { method: 'POST' });
+      >('/api/admin/whatsapp/send-daily-absence', {
+        method: 'POST',
+        timeoutMs: 65_000,
+        retryOnTimeout: false,
+      });
       statusDataRef.current = res;
       setStatusData(res);
       const r = res.result;
@@ -475,6 +617,8 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
         }
       >('/api/admin/whatsapp/send-weekly', {
         method: 'POST',
+        timeoutMs: 68_000,
+        retryOnTimeout: false,
         body: JSON.stringify(singleStudentId ? { studentId: singleStudentId } : {}),
       });
       statusDataRef.current = res;
@@ -604,28 +748,19 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {safeQrUrl ? (
-              <a
-                href={safeQrUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
-              >
-                <QrCode className="h-3.5 w-3.5" />
-                عرض صفحة ربط الواتساب
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            ) : (
-              <button
-                type="button"
-                disabled
-                title="أدخل رابط سيرفر الواتساب أولاً"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-xs font-extrabold text-slate-400 cursor-not-allowed"
-              >
-                <QrCode className="h-3.5 w-3.5" />
-                عرض صفحة ربط الواتساب
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={actionLoading === 'check_connection' || !hasServerUrl}
+              onClick={() => void handleCheckConnectionStatus(false)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+            >
+              {actionLoading === 'check_connection' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Wifi className="h-3.5 w-3.5" />
+              )}
+              فحص حالة الاتصال
+            </button>
             <button
               type="button"
               onClick={() => void loadStatus(false)}
@@ -648,6 +783,167 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
           {error}
         </div>
       )}
+
+      {/* Integrated Native WhatsApp Connection & Phone Pairing Card */}
+      <div className="rounded-3xl border border-emerald-200 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(16,185,129,0.1)] space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <Smartphone className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  الربط برقم الهاتف من داخل المنصة
+                </h3>
+                {connState.status === 'connected' ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 border border-emerald-200 px-3 py-0.5 text-xs font-extrabold text-emerald-800">
+                    <Wifi className="h-3.5 w-3.5" />
+                    متصل بنجاح
+                    {connState.phone && (
+                      <span className="font-mono-num" dir="ltr">
+                        ({connState.phone})
+                      </span>
+                    )}
+                  </span>
+                ) : connState.status === 'disconnected' ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 border border-rose-200 px-3 py-0.5 text-xs font-extrabold text-rose-800">
+                    <WifiOff className="h-3.5 w-3.5" />
+                    غير متصل
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 border border-slate-200 px-3 py-0.5 text-xs font-bold text-slate-600">
+                    اضغط فحص حالة الاتصال
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 mt-1">
+                تحقق من اتصال حساب الواتساب أو اربطه مباشرة برقم الهاتف وكود الربط دون مغادرة المنصة.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={actionLoading === 'check_connection' || !hasServerUrl}
+            onClick={() => void handleCheckConnectionStatus(false)}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+          >
+            {actionLoading === 'check_connection' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            )}
+            فحص حالة الاتصال
+          </button>
+        </div>
+
+        {connState.status === 'disconnected' && connState.error && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+            {connState.error}
+          </div>
+        )}
+
+        <form
+          onSubmit={handleRequestPairingCode}
+          className="rounded-2xl border border-emerald-100 bg-emerald-50/40 p-4 space-y-3"
+        >
+          <label className="block text-xs font-extrabold text-slate-800">
+            رقم الواتساب المراد ربطه (موبايل مصري من 11 رقماً)
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="tel"
+              inputMode="numeric"
+              dir="ltr"
+              placeholder={PARENT_PHONE_PLACEHOLDER}
+              value={pairPhone}
+              onChange={(e) => {
+                setPairPhone(formatParentPhoneInput(e.target.value));
+                if (pairError) setPairError(null);
+              }}
+              className={`flex-1 min-w-0 rounded-xl border bg-white px-4 py-2.5 text-sm font-bold font-mono-num focus:outline-none ${
+                pairError
+                  ? 'border-rose-400 focus:border-rose-500'
+                  : 'border-emerald-200 focus:border-emerald-600'
+              }`}
+            />
+            <button
+              type="submit"
+              disabled={actionLoading === 'pair_phone' || (!hasServerUrl && !whatsappServerUrl.trim())}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {actionLoading === 'pair_phone' ? (
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+              ) : (
+                <Smartphone className="h-4 w-4 shrink-0" />
+              )}
+              {actionLoading === 'pair_phone'
+                ? 'جاري طلب الكود والانتظار...'
+                : 'ربط برقم الهاتف (طلب الكود)'}
+            </button>
+          </div>
+
+          {actionLoading === 'pair_phone' && (
+            <div className="text-xs font-bold text-emerald-800">
+              جاري الاتصال بسيرفر الواتساب وإنشاء كود الربط (قد يستغرق ذلك حتى 55 ثانية، يُرجى الانتظار وعدم إغلاق الصفحة).
+            </div>
+          )}
+
+          {pairError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">
+              {pairError}
+            </div>
+          )}
+        </form>
+
+        {pairingCode && (
+          <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/80 p-5 text-center space-y-3">
+            <div className="text-xs font-extrabold text-emerald-900">
+              كود ربط الواتساب (8 أحرف)
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <div
+                dir="ltr"
+                className="select-all rounded-2xl border border-emerald-300 bg-white px-6 py-3 text-2xl sm:text-3xl font-extrabold tracking-[0.25em] text-emerald-950 font-mono-num shadow-xs"
+              >
+                {pairingCode}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyPairingCode()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-3 text-xs font-extrabold text-white hover:bg-emerald-800 cursor-pointer"
+              >
+                {copiedPairCode ? (
+                  <>
+                    <Check className="h-4 w-4" />
+                    تم النسخ
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4" />
+                    نسخ الكود
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="text-xs sm:text-sm font-bold text-emerald-950 leading-relaxed max-w-2xl mx-auto">
+              افتح واتساب في هاتفك -&gt; الأجهزة المرتبطة -&gt; ربط جهاز -&gt; الربط برقم الهاتف بدلاً من ذلك، وأدخل هذا الكود فوراً.
+            </p>
+            <div className="pt-1">
+              <button
+                type="button"
+                disabled={actionLoading === 'check_connection'}
+                onClick={() => void handleCheckConnectionStatus(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${actionLoading === 'check_connection' ? 'animate-spin' : ''}`} />
+                تحقق من اكتمال الربط الآن
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Step 1: WhatsApp Bridge Server & Group Settings */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -810,24 +1106,12 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                 )}
                 اختبار الإرسال للجروب
               </button>
-              {safeQrUrl && (
-                <a
-                  href={safeQrUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-4 py-2.5 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
-                >
-                  <QrCode className="h-3.5 w-3.5 shrink-0" />
-                  عرض صفحة ربط الواتساب
-                  <ExternalLink className="h-3 w-3 shrink-0" />
-                </a>
-              )}
             </div>
 
             <div className="rounded-xl bg-white/90 border border-emerald-100 p-2.5 text-[11px] leading-relaxed text-slate-700 space-y-1">
               <div className="font-bold text-emerald-900">خطوات الربط السريع:</div>
               <div>
-                1) أدخل رابط السيرفر ومفتاح الأمان واضغط «عرض صفحة ربط الواتساب» لمسح رمز QR بهاتفك.
+                1) احفظ رابط السيرفر ومفتاح الأمان، ثم اربط هاتفك من بطاقة «الربط برقم الهاتف من داخل المنصة» بالأعلى.
               </div>
               <div>
                 2) بعد الاتصال اضغط «جلب الجروبات المتاحة» لاختيار الجروب الذي سيستقبل تقارير الغياب اليومية.
