@@ -1250,15 +1250,19 @@ export function registerRoutes(app: Express): void {
         );
         if (profile && verifySecret(deviceSecret, profile.device_secret_hash)) {
           try {
-            await db.run(
-              `INSERT INTO student_device_accounts (device_profile_id, student_id, added_at, last_switched_at)
-               VALUES (?, ?, ?, ?)
-               ON CONFLICT(device_profile_id, student_id) DO UPDATE SET last_switched_at = excluded.last_switched_at`,
-              deviceProfileId,
-              studentId,
-              now,
-              now
-            );
+            const currentAccounts = await getDeviceAccountsList(deviceProfileId);
+            const alreadyLinked = currentAccounts.some((acc) => acc.role !== 'team' && acc.id === studentId);
+            if (alreadyLinked || currentAccounts.length < 5) {
+              await db.run(
+                `INSERT INTO student_device_accounts (device_profile_id, student_id, added_at, last_switched_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(device_profile_id, student_id) DO UPDATE SET last_switched_at = excluded.last_switched_at`,
+                deviceProfileId,
+                studentId,
+                now,
+                now
+              );
+            }
           } catch {
             // Ignore duplicate or constraint errors
           }
@@ -1497,17 +1501,23 @@ export function registerRoutes(app: Express): void {
           deviceProfileId
         );
         if (profile && verifySecret(deviceSecret, profile.device_secret_hash)) {
-          await db.run(
-            `UPDATE student_device_profiles
-             SET team_linked = 1,
-                 team_linked_at = COALESCE(team_linked_at, ?),
-                 team_last_switched_at = ?
-             WHERE id = ?`,
-            result.nowIso,
-            result.nowIso,
-            deviceProfileId
-          );
-          linkedAccounts = await getDeviceAccountsList(deviceProfileId);
+          const currentAccounts = await getDeviceAccountsList(deviceProfileId);
+          const teamAlreadyLinked = currentAccounts.some((acc) => acc.role === 'team');
+          if (teamAlreadyLinked || currentAccounts.length < 5) {
+            await db.run(
+              `UPDATE student_device_profiles
+               SET team_linked = 1,
+                   team_linked_at = COALESCE(team_linked_at, ?),
+                   team_last_switched_at = ?
+               WHERE id = ?`,
+              result.nowIso,
+              result.nowIso,
+              deviceProfileId
+            );
+            linkedAccounts = await getDeviceAccountsList(deviceProfileId);
+          } else {
+            linkedAccounts = currentAccounts;
+          }
         }
       }
 
@@ -1641,12 +1651,9 @@ export function registerRoutes(app: Express): void {
       );
       return;
     }
-    const countRow = await db.get<{ c: number }>(
-      `SELECT COUNT(*) as c FROM student_device_accounts WHERE device_profile_id = ?`,
-      deviceProfileId
-    );
-    if (Number(countRow?.c || 0) >= 20) {
-      throw new Error('تم الوصول للحد الأقصى للحسابات المحفوظة على هذا الجهاز (20 حساباً).');
+    const currentAccounts = await getDeviceAccountsList(deviceProfileId);
+    if (currentAccounts.length >= 5) {
+      throw new Error('تم الوصول للحد الأقصى للحسابات المحفوظة على هذا الجهاز (5 حسابات).');
     }
     await db.run(
       `INSERT INTO student_device_accounts (device_profile_id, student_id, added_at, last_switched_at)
@@ -1728,6 +1735,12 @@ export function registerRoutes(app: Express): void {
           res.status(403).json({ error: 'تم تعطيل دخول فريق التطوير مؤقتاً من قِبل مالك المنصة.' });
           return;
         }
+        const currentAccounts = await getDeviceAccountsList(deviceProfileId);
+        const teamAlreadyLinked = currentAccounts.some((acc) => acc.role === 'team');
+        if (!teamAlreadyLinked && currentAccounts.length >= 5) {
+          res.status(409).json({ error: 'تم الوصول للحد الأقصى للحسابات المحفوظة على هذا الجهاز (5 حسابات).' });
+          return;
+        }
         const now = new Date().toISOString();
         await db.run(
           `UPDATE student_device_profiles
@@ -1775,6 +1788,12 @@ export function registerRoutes(app: Express): void {
       }
 
       if (requestedRole === 'team') {
+        const currentAccounts = await getDeviceAccountsList(deviceProfileId);
+        const teamAlreadyLinked = currentAccounts.some((acc) => acc.role === 'team');
+        if (!teamAlreadyLinked && currentAccounts.length >= 5) {
+          res.status(409).json({ error: 'تم الوصول للحد الأقصى للحسابات المحفوظة على هذا الجهاز (5 حسابات).' });
+          return;
+        }
         const teamCode = typeof accessCode === 'string' && accessCode.trim() ? accessCode : password;
         const result = await issueVerifiedTeamSession(req, res, teamCode);
         if (!result) return;

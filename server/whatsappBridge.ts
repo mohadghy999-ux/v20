@@ -750,6 +750,8 @@ export interface WhatsappBulkErrorItem {
 export async function sendWhatsappBulkParents(params: {
   reports: WhatsappBulkReportEntry[];
   actorLabel?: string;
+  jobType?: MessagingLogJobType;
+  recipientLabel?: string;
 }): Promise<{
   ok: boolean;
   error?: string;
@@ -804,15 +806,20 @@ export async function sendWhatsappBulkParents(params: {
       62_000
     );
 
+    const effectiveJobType: MessagingLogJobType = params.jobType || 'whatsapp_weekly_parent_report';
+    const buildRecipientName = (sent: number, total: number) =>
+      params.recipientLabel
+        ? `${params.recipientLabel} (${sent}/${total})`
+        : validReports.length === 1
+        ? `تقرير ولي الأمر (${sent}/${total})`
+        : `إرسال جماعي لأولياء الأمور (${sent}/${total})`;
+
     if (!resp.ok) {
       const errMsg = await readBridgeErrorMessage(resp, 'فشل إرسال التقارير الأسبوعية لأولياء الأمور');
       await logMessagingMessage({
-        jobType: 'whatsapp_weekly_parent_report',
+        jobType: effectiveJobType,
         recipient: validReports.length === 1 ? validReports[0].phone : `bulk:${validReports.length}`,
-        recipientName:
-          validReports.length === 1
-            ? `تقرير ولي الأمر (0/${validReports.length})`
-            : `إرسال جماعي لأولياء الأمور (0/${validReports.length})`,
+        recipientName: buildRecipientName(0, validReports.length),
         messageBody: validReports[0]?.message || '',
         status: 'failed',
         errorMessage: errMsg,
@@ -915,12 +922,9 @@ export async function sendWhatsappBulkParents(params: {
         : null;
 
     await logMessagingMessage({
-      jobType: 'whatsapp_weekly_parent_report',
+      jobType: effectiveJobType,
       recipient: validReports.length === 1 ? validReports[0].phone : `bulk:${totalCount}`,
-      recipientName:
-        validReports.length === 1
-          ? `تقرير ولي الأمر (${sentCount}/${totalCount})`
-          : `إرسال جماعي لأولياء الأمور (${sentCount}/${totalCount})`,
+      recipientName: buildRecipientName(sentCount, totalCount),
       messageBody: validReports[0]?.message || '',
       status: sentCount > 0 ? 'sent' : 'failed',
       errorMessage: logErrorMessage,
@@ -931,10 +935,17 @@ export async function sendWhatsappBulkParents(params: {
         actorType: 'system',
         actorId: null,
         actorLabel: params.actorLabel,
-        action: sentCount > 0 ? 'whatsapp_weekly_bulk_sent' : 'whatsapp_weekly_bulk_failed',
+        action:
+          effectiveJobType === 'whatsapp_ai_parent_message'
+            ? sentCount > 0
+              ? 'whatsapp_ai_parent_sent'
+              : 'whatsapp_ai_parent_failed'
+            : sentCount > 0
+            ? 'whatsapp_weekly_bulk_sent'
+            : 'whatsapp_weekly_bulk_failed',
         targetType: 'whatsapp_settings',
         targetId: 1,
-        details: `تم إرسال ${sentCount} من ${totalCount} تقرير أسبوعي عبر واتساب.${firstErrorReason ? ` السبب: ${firstErrorReason}` : ''}`,
+        details: `تم إرسال ${sentCount} من ${totalCount} رسالة واتساب.${firstErrorReason ? ` السبب: ${firstErrorReason}` : ''}`,
       }).catch(() => undefined);
     }
 

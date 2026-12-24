@@ -1981,6 +1981,8 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                             ? 'غياب يومي (جروب الواتساب)'
                             : log.job_type === 'whatsapp_weekly_parent_report'
                             ? 'تقارير أسبوعية لأولياء الأمور (واتساب)'
+                            : log.job_type === 'whatsapp_ai_parent_message'
+                            ? 'رسالة واتساب من المساعد الذكي'
                             : log.job_type === 'whatsapp_parent_welcome'
                             ? 'رسالة ترحيب ولي أمر'
                             : log.job_type === 'whatsapp_group_test'

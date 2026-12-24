@@ -474,7 +474,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-emerald-950">
-                  الحسابات المسجلة على هذا الجهاز ({deviceAccounts.length})
+                  الحسابات المسجلة على هذا الجهاز ({deviceAccounts.length} / 5)
                 </span>
                 <span className="text-[11px] font-semibold text-emerald-700">اضغط للدخول فوراً</span>
               </div>
@@ -1388,7 +1388,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     <span className="tabular-nums">05.</span> الحسابات والأمان والوقت
                   </div>
                   <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 leading-snug">
-                    تبديل حتى 3 طلاب وتعديل كلمة المرور
+                    تبديل حتى 5 حسابات وتعديل كلمة المرور
                   </h3>
                 </div>
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
@@ -1396,7 +1396,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 </div>
               </div>
               <p className="text-xs sm:text-sm leading-relaxed text-slate-600">
-                حفظ والتبديل الفوري بين حسابات الإخوة على نفس الجهاز (حتى 3 طلاب)، وتغيير كلمة المرور مباشرة من حساب الطالب والشيخ، مع ساعة ويوم وتاريخ حي في الشريط العلوي.
+                حفظ والتبديل الفوري بين حسابات الإخوة على نفس الجهاز (حتى 5 حسابات)، وتغيير كلمة المرور مباشرة من حساب الطالب والشيخ، مع ساعة ويوم وتاريخ حي في الشريط العلوي.
               </p>
             </div>
 

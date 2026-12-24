@@ -603,7 +603,7 @@ function drawMockPlatformUI(
     ctx.textAlign = 'right';
     ctx.font = '700 11.5px Cairo, sans-serif';
     ctx.fillStyle = '#475569';
-    ctx.fillText('الحسابات المرتبطة على الجهاز (حتى 3 طلاب) + تثبيت التطبيق:', quickBox.x + quickBox.w - 12, quickBox.y + 18);
+    ctx.fillText('الحسابات المرتبطة على الجهاز (حتى 5 حسابات) + تثبيت التطبيق:', quickBox.x + quickBox.w - 12, quickBox.y + 18);
 
     drawButtonElement(ctx, { x: quickBox.x + quickBox.w - 155, y: quickBox.y + 34, w: 143, h: 36 }, 'عبد الرحمن (std_123)', {
       fill: '#ECFDF5',
@@ -728,7 +728,7 @@ function drawMockPlatformUI(
     // Student Portal Top Header Switcher & Actions
     const stdSwitcherBox: HitBox = { x: winX + 266, y: bodyTop + 9, w: 174, h: 32 };
     hitBoxes.btn_std_switcher = stdSwitcherBox;
-    drawButtonElement(ctx, stdSwitcherBox, '⇄ تبديل الحساب (3/3)', {
+    drawButtonElement(ctx, stdSwitcherBox, '⇄ تبديل الحساب (5/5)', {
       fill: isActivated('btn_std_switcher') ? '#065F46' : '#ECFDF5',
       textFill: isActivated('btn_std_switcher') ? '#FFFFFF' : '#065F46',
       border: '#A7F3D0',
@@ -1717,7 +1717,7 @@ function drawMockPlatformUI(
       ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
       ctx.fillRect(wsX, wsY, wsW, wsH);
 
-      drawCardBox(ctx, modalX, modalY, modalW, modalH, 'تبديل الحسابات على الجهاز (بحد أقصى 3 طلاب)', '#065F46');
+      drawCardBox(ctx, modalX, modalY, modalW, modalH, 'تبديل الحسابات على الجهاز (بحد أقصى 5 حسابات)', '#065F46');
       const siblings = ['1) عبد الرحمن محمد (الحساب النشط)', '2) يوسف محمد (std_456) · تبديل فوري', '3) عمر محمد (std_789) · تبديل فوري'];
       siblings.forEach((s, i) => {
         const sy = modalY + 44 + i * 44;

@@ -15,6 +15,8 @@ interface AccountSwitcherModalProps {
   onExitToAccountPortal?: () => Promise<void>;
 }
 
+const MAX_DEVICE_ACCOUNTS = 5;
+
 const ROLE_LABELS: Record<SwitcherRole, { label: string; className: string }> = {
   student: { label: 'طالب', className: 'bg-sky-50 text-sky-800 border-sky-200' },
   teacher: { label: 'معلم', className: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
@@ -83,9 +85,11 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
     }
   };
 
+  const isLimitReached = deviceAccounts.length >= MAX_DEVICE_ACCOUNTS;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" dir="rtl">
-      <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
@@ -94,7 +98,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
             <div>
               <h3 className="text-base font-extrabold text-slate-900">تبديل الحسابات على هذا الجهاز</h3>
               <p className="text-xs text-slate-500">
-                الحسابات المحفوظة ({deviceAccounts.length}) — تبقى جميع حساباتك السابقة محفوظة عند إضافة حساب جديد
+                الحسابات المحفوظة ({deviceAccounts.length} / {MAX_DEVICE_ACCOUNTS}) — يمكنك حفظ حتى 5 حسابات والتبديل بينها فوراً دون حذف الحسابات السابقة
               </p>
             </div>
           </div>
@@ -114,7 +118,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
           </div>
         )}
 
-        <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+        <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
           {deviceAccounts.length === 0 ? (
             <div className="rounded-2xl bg-slate-50 p-4 text-center text-xs text-slate-500">
               لا توجد حسابات إضافية محفوظة بعد. أضف حساباً أدناه وسيبقى محفوظاً للتبديل السريع.
@@ -187,14 +191,23 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
           <div className="pt-2 space-y-2 border-t border-slate-100">
             <button
               type="button"
+              disabled={isLimitReached}
               onClick={() => {
                 setSwitchError(null);
                 setShowAddForm(true);
               }}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#00A8E8] py-2.5 px-4 text-xs sm:text-sm font-bold text-white shadow-xs transition hover:bg-[#0094CD] whitespace-nowrap cursor-pointer"
+              className={`flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 px-4 text-xs sm:text-sm font-bold shadow-xs transition ${
+                isLimitReached
+                  ? 'bg-slate-100 text-slate-500 cursor-not-allowed'
+                  : 'bg-[#00A8E8] text-white hover:bg-[#0094CD] cursor-pointer'
+              }`}
             >
-              <Plus className="h-4 w-4" />
-              إضافة حساب حالي إلى هذا الجهاز
+              <Plus className="h-4 w-4 shrink-0" />
+              <span className="text-center">
+                {isLimitReached
+                  ? 'تم الوصول للحد الأقصى (5 حسابات) — أزل حساباً لإضافة غيره'
+                  : 'إضافة حساب حالي إلى هذا الجهاز'}
+              </span>
             </button>
 
             {onExitToAccountPortal && (

@@ -100,6 +100,7 @@ export type MessagingLogJobType =
   | 'whatsapp_daily_absence_group'
   | 'whatsapp_weekly_parent_report'
   | 'whatsapp_parent_welcome'
+  | 'whatsapp_ai_parent_message'
   | 'whatsapp_group_test'
   | 'whatsapp_manual_test'
   | 'manual_test';

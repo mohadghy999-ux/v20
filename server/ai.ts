@@ -3,7 +3,7 @@ import { GoogleGenAI, ThinkingLevel, Type, type Content, type FunctionDeclaratio
 import { db, isServerlessRuntime, logAudit, logTechnical } from './db.ts';
 import { createNotification, getStudentPointsSummary, markStudentAttendance } from './pointsAndAttendance.ts';
 import { getAcademyDateString, hashSecret, normalizePhone } from './security.ts';
-import { sendTelegramParentAbsenceAlert } from './telegram.ts';
+import { getAllParentPhones, sendWhatsappBulkParents } from './whatsappBridge.ts';
 import {
   evaluateWirdSession,
   formatPointsSigned,
@@ -497,7 +497,37 @@ const SHEIKH_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ['targetType', 'title', 'body'],
     },
   },
+  {
+    name: 'send_parent_whatsapp_message',
+    description:
+      'إرسال رسالة واتساب منسقة إلى أولياء الأمور (أرقام الأب والأم المسجلة مع منع التكرار للإخوة): إما لجميع أولياء أمور الطلاب النشطين (all_parents)، أو لأولياء أمور حلقة معينة (group_parents)، أو لولي أمر طالب محدد (student_parent).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        targetType: {
+          type: Type.STRING,
+          description: 'all_parents (كل أولياء الأمور) أو group_parents (حلقة محددة) أو student_parent (ولي أمر طالب محدد)',
+        },
+        studentIdentifier: {
+          type: Type.STRING,
+          description: 'اسم الطالب أو كوده أو اسم المستخدم — مطلوب إذا كان targetType هو student_parent',
+        },
+        groupName: {
+          type: Type.STRING,
+          description: 'اسم الحلقة — مطلوب إذا كان targetType هو group_parents',
+        },
+        message: {
+          type: Type.STRING,
+          description: 'نص رسالة الواتساب النهائي المنسق بطريقة جميلة ومهذبة باللغة العربية (يدعم تنسيق واتساب مثل *عريض*)',
+        },
+      },
+      required: ['targetType', 'message'],
+    },
+  },
 ];
+
+const SEND_PARENT_WHATSAPP_TOOL: FunctionDeclaration =
+  SHEIKH_TOOL_DECLARATIONS[SHEIKH_TOOL_DECLARATIONS.length - 1];
 
 async function executeSheikhTool(
   toolName: string,
@@ -818,27 +848,9 @@ async function executeSheikhTool(
           recordedById: actor.userId ?? null,
           recordedByLabel: `${actor.label} (بالمساعد الذكي)`,
         });
-        let parentTelegramAlert: { sent: boolean; skippedReason?: string; error?: string } | undefined;
-        if (status === 'absent' && !result.wasAlreadyAbsent) {
-          try {
-            parentTelegramAlert = await sendTelegramParentAbsenceAlert({
-              studentId: student.id,
-              attendanceDate: dateStr,
-              reason: typeof args.reason === 'string' ? args.reason.trim() : undefined,
-              deductionApplied: result.deductionApplied,
-              deductionPoints: result.absencePointsDeducted,
-              recordedByLabel: actor.label,
-            });
-          } catch (tgErr) {
-            parentTelegramAlert = {
-              sent: false,
-              error: tgErr instanceof Error ? tgErr.message : 'تعذر إرسال إشعار تليجرام لولي الأمر.',
-            };
-          }
-        }
         const statusAr = status === 'present' ? 'حاضر' : status === 'absent' ? 'غائب' : 'بعذر';
         return {
-          result: { ok: true, studentName: student.full_name, date: dateStr, ...result, parentTelegramAlert },
+          result: { ok: true, studentName: student.full_name, date: dateStr, ...result },
           actionLog: { tool: toolName, label: 'تسجيل الحضور والغياب', ok: true, summary: `${student.full_name}: ${statusAr} (${dateStr})` },
         };
       }
@@ -1312,6 +1324,158 @@ async function executeSheikhTool(
         return {
           result: { ok: true, count: recipients.length },
           actionLog: { tool: toolName, label: 'إرسال إشعار', ok: true, summary: `تم إرسال إشعار إلى ${recipients.length} مستخدم` },
+        };
+      }
+
+      case 'send_parent_whatsapp_message': {
+        const rawTarget = String(args.targetType || 'all_parents').trim().toLowerCase();
+        const targetType: 'all_parents' | 'group_parents' | 'student_parent' =
+          rawTarget === 'student_parent' || rawTarget === 'student'
+            ? 'student_parent'
+            : rawTarget === 'group_parents' || rawTarget === 'group'
+            ? 'group_parents'
+            : 'all_parents';
+        const message = typeof args.message === 'string' ? args.message.trim() : '';
+        if (!message) {
+          throw new Error('نص رسالة الواتساب فارغ.');
+        }
+        if (message.length > 3500) {
+          throw new Error('نص الرسالة طويل جداً (الحد الأقصى 3500 حرف).');
+        }
+
+        type ParentPhoneRow = {
+          id: number;
+          full_name: string;
+          student_code: string;
+          phone: string | null;
+          mother_phone: string | null;
+          parent_whatsapp: string | null;
+        };
+
+        let targetStudents: ParentPhoneRow[] = [];
+        let recipientLabel = 'رسالة جماعية لأولياء الأمور (المساعد الذكي)';
+
+        if (targetType === 'student_parent') {
+          const ident = String(args.studentIdentifier || '').trim();
+          if (!ident) {
+            throw new Error('يرجى تحديد اسم الطالب أو كوده لإرسال الرسالة لولي أمره.');
+          }
+          const st = await resolveStudent(ident);
+          if (!st) {
+            throw new Error(`لم يتم العثور على طالب مطابق لـ «${ident}».`);
+          }
+          const row = await db.get<ParentPhoneRow>(
+            `SELECT id, full_name, student_code, phone, mother_phone, parent_whatsapp
+             FROM users WHERE id = ? AND role = 'student'`,
+            st.id
+          );
+          if (!row) {
+            throw new Error('تعذر جلب بيانات ولي أمر الطالب.');
+          }
+          targetStudents = [row];
+          recipientLabel = `رسالة لولي أمر ${row.full_name} (المساعد الذكي)`;
+        } else if (targetType === 'group_parents') {
+          const gName = String(args.groupName || '').trim();
+          if (!gName) {
+            throw new Error('يرجى تحديد اسم الحلقة.');
+          }
+          const group = await db.get<{ id: number; name: string }>(
+            'SELECT id, name FROM groups WHERE LOWER(name) = LOWER(?) OR name LIKE ? LIMIT 1',
+            gName,
+            `%${gName}%`
+          );
+          if (!group) {
+            throw new Error(`لم يتم العثور على حلقة باسم «${gName}».`);
+          }
+          targetStudents = await db.all<ParentPhoneRow>(
+            `SELECT id, full_name, student_code, phone, mother_phone, parent_whatsapp
+             FROM users
+             WHERE role = 'student' AND status = 'active' AND group_id = ?
+             ORDER BY id ASC`,
+            group.id
+          );
+          recipientLabel = `رسالة لأولياء أمور ${group.name} (المساعد الذكي)`;
+        } else {
+          targetStudents = await db.all<ParentPhoneRow>(
+            `SELECT id, full_name, student_code, phone, mother_phone, parent_whatsapp
+             FROM users
+             WHERE role = 'student' AND status = 'active'
+             ORDER BY id ASC`
+          );
+        }
+
+        if (targetStudents.length === 0) {
+          throw new Error('لا يوجد طلاب نشطون في النطاق المحدد لإرسال الرسالة.');
+        }
+
+        const uniquePhones = new Set<string>();
+        for (const st of targetStudents) {
+          const phones = getAllParentPhones({
+            phone: st.phone,
+            mother_phone: st.mother_phone,
+            parent_whatsapp: st.parent_whatsapp,
+          });
+          for (const p of phones) {
+            uniquePhones.add(p);
+          }
+        }
+
+        const reports = Array.from(uniquePhones).map((phone) => ({
+          phone,
+          message,
+        }));
+
+        if (reports.length === 0) {
+          throw new Error('لا توجد أرقام واتساب صالحة مسجلة لأولياء الأمور في النطاق المحدد.');
+        }
+
+        const sendRes = await sendWhatsappBulkParents({
+          reports,
+          actorLabel: `${actor.label} (المساعد الذكي)`,
+          jobType: 'whatsapp_ai_parent_message',
+          recipientLabel,
+        });
+
+        await logAudit({
+          actorType: actor.role,
+          actorId: actor.userId ?? null,
+          actorLabel: `${actor.label} (المساعد الذكي)`,
+          action: sendRes.ok ? 'ai_sent_parent_whatsapp' : 'ai_failed_parent_whatsapp',
+          targetType,
+          targetId: targetType === 'student_parent' ? targetStudents[0]?.id ?? null : null,
+          details: `${recipientLabel} — تم إرسال ${sendRes.sentCount}/${sendRes.totalCount}${
+            sendRes.errors[0]?.reason ? ` | السبب: ${sendRes.errors[0].reason}` : ''
+          }`,
+        }).catch(() => undefined);
+
+        const summary = sendRes.ok
+          ? `تم إرسال الرسالة عبر واتساب إلى ${sendRes.sentCount} من أصل ${sendRes.totalCount} رقم ولي أمر (${targetStudents.length} طالب).`
+          : sendRes.error || sendRes.errors[0]?.reason || 'تعذر إرسال الرسالة عبر واتساب.';
+
+        return {
+          result: {
+            ok: sendRes.ok,
+            targetType,
+            studentsCount: targetStudents.length,
+            uniquePhonesCount: reports.length,
+            sentCount: sendRes.sentCount,
+            totalCount: sendRes.totalCount,
+            failedCount: sendRes.failedCount,
+            firstError: sendRes.errors[0]?.reason || sendRes.error || null,
+            messageSent: message,
+            targetLabel:
+              targetType === 'student_parent'
+                ? targetStudents[0]?.full_name
+                : targetType === 'group_parents'
+                ? recipientLabel
+                : 'جميع أولياء الأمور',
+          },
+          actionLog: {
+            tool: toolName,
+            label: 'إرسال رسالة واتساب لأولياء الأمور',
+            ok: sendRes.ok,
+            summary,
+          },
         };
       }
 
@@ -2075,17 +2239,24 @@ function buildAssistantSystemContext(params: {
   settings: Omit<CachedAiSettings, 'expiresAt'>;
   hasImage: boolean;
 }) {
+  const canSendParentWhatsapp = params.userRole === 'sheikh' || params.userRole === 'team';
   const canExecuteSheikhCommands =
     params.userRole === 'sheikh' || (params.userRole === 'team' && Boolean(params.settings.ai_allow_admin_operations));
   const allowPointsModification =
     params.userRole === 'sheikh' || Boolean(params.settings.ai_allow_points_modification);
 
   const normPrompt = normalizeArabicCommand(params.prompt);
-  const looksLikePlatformAdminCmd =
-    canExecuteSheikhCommands &&
-    /(?:^|\s)(?:طالب|طلاب|معلم|معلمون|معلمين|حلقه|حلقات|نقطه|نقاط|غياب|حضور|تاخير|عذر|ماضي|لوح|تسميع|ورد|اوراد|اعداد|اعدادات|منصه|عطله|اجازه|اشعار|جائزه|جوائز|هديه|هدايا|مكافاه|مكافات|بيانات|تقرير|تقارير|ملخص|احصائيات|اضف|سجل|احذف|عدل|غير|اقفل|افتح|ارصد|قيم|امسح|اعط|اخصم|خصم|كافئ|تفاصيل|حاله)(?:\s|$)/.test(
+  const looksLikeParentWhatsappCmd =
+    canSendParentWhatsapp &&
+    /(?:واتس|واتساب|اولياء|ولي\s*امر|ابعت|ابعتها|ابعتلهم|ارسل|ارسلها|ارسال|رساله|رسايل|رسائل|نسق|نسقلي|صيغ|صيغه|بلغ|احتفال|حفل|اعلان|تنويه|تذكير|عاجل|تهنئه|دعوه)/.test(
       normPrompt
     );
+  const looksLikePlatformAdminCmd =
+    canExecuteSheikhCommands &&
+    (looksLikeParentWhatsappCmd ||
+      /(?:^|\s)(?:طالب|طلاب|معلم|معلمون|معلمين|حلقه|حلقات|نقطه|نقاط|غياب|حضور|تاخير|عذر|ماضي|لوح|تسميع|ورد|اوراد|اعداد|اعدادات|منصه|عطله|اجازه|اشعار|جائزه|جوائز|هديه|هدايا|مكافاه|مكافات|بيانات|تقرير|تقارير|ملخص|احصائيات|اضف|سجل|احذف|عدل|غير|اقفل|افتح|ارصد|قيم|امسح|اعط|اخصم|خصم|كافئ|تفاصيل|حاله)(?:\s|$)/.test(
+        normPrompt
+      ));
   const looksLikeRecitation =
     /(?:اقرا|اقرالي|قراءه|تلاوه|اتل|شغل|شغلي|تشغيل|اسمع|اسمعني|سمعني|سمعنا|بصوت|سوره|ايه\s+الكرسي|ايات|راندوم|عشوائي|عشوائيه|ذوقك|زوقك|كل\s+ايه|لكل\s+ايه)/.test(
       normPrompt
@@ -2110,16 +2281,27 @@ function buildAssistantSystemContext(params: {
       ? `عندما يطلب المستخدم قراءة أو سماع أو تلاوة آية أو سورة بصوت قارئ (لدينا ${totalWorldReciters}+ قارئاً حول العالم)، استدعِ أداة play_quran_recitation فوراً واجعل pauseMode="none". يدعم أيضاً reciterMode="custom_per_ayah" أو "random_per_ayah" أو "cycle_list" أو "all_reciters" أو randomChoice=true.`
       : '';
 
+  const parentWhatsappInstruction =
+    canSendParentWhatsapp && looksLikeParentWhatsappCmd
+      ? [
+          `لديك صلاحية إرسال رسائل واتساب لأولياء أمور طلاب «${params.settings.academy_name}» عبر أداة send_parent_whatsapp_message (تُرسل تلقائياً لأرقام الأب والأم المسجلة بدون تكرار للإخوة).`,
+          '- إذا طلب المستخدم تنسيق/صياغة/كتابة رسالة فقط دون أمر إرسال: نسّق الرسالة بأسلوب عربي راقٍ وجذاب (تحية إسلامية طيبة، تنسيق واتساب *بالخط العريض*، نقاط مرتبة، إيموجي هادئ، وتوقيع باسم منصة الشيخ عمارة السعدني رحمه الله) واعرضها عليه دون إرسالها وأخبره أن يقول «ابعتها» لإرسالها فوراً.',
+          '- إذا طلب المستخدم الإرسال صراحةً (مثل: ابعتها، أرسلها، نسقلي وابعتها، ابعت لولي أمر الطالب فلان، ابعت لكل أولياء الأمور، ابعت لحلقة فلان): نسّق الرسالة بطريقة جميلة ومؤثرة واستدعِ أداة send_parent_whatsapp_message فوراً (targetType="all_parents" للجميع، أو "group_parents" لحلقة معينة، أو "student_parent" مع studentIdentifier لطالب محدد).',
+          '- بعد تنفيذ الأداة اعرض النص المنسق الذي تم إرساله، واذكر العدد الفعلي للأرقام التي استلمت الرسالة (sentCount/totalCount) كما عاد من الأداة بدقة، وإذا فشل الإرسال اذكر سبب الخطأ بوضوح.',
+        ].join('\n')
+      : '';
+
   const systemInstruction = canExecuteSheikhCommands
     ? [
         generalInstruction,
         params.settings.ai_system_rules
           ? `توجيه إضافي للمنصة (دون تقييد الأسئلة العامة): ${params.settings.ai_system_rules}`
           : '',
-        `أنت المساعد التنفيذي المعتمد تحت أمر فضيلة الشيخ (${params.userLabel}) مالك «${params.settings.academy_name}» (التاريخ الدراسي بتوقيت القاهرة: ${todayAcademy}).`,
+        `أنت المساعد التنفيذي المعتمد تحت أمر فضيلة الشيخ / فريق العمل (${params.userLabel}) مالك «${params.settings.academy_name}» (التاريخ الدراسي بتوقيت القاهرة: ${todayAcademy}).`,
         looksLikePlatformAdminCmd
           ? 'لديك صلاحية كاملة بأمر الشيخ لتنفيذ الأوامر الفعلية على المنصة عبر الأدوات المتاحة فوراً. عند الحاجة لمعرفة المعرفات استدعِ get_platform_snapshot أولاً ثم نفّذ.'
           : '',
+        parentWhatsappInstruction,
         compactRecitationInstruction,
         imageInstruction,
       ]
@@ -2130,7 +2312,7 @@ function buildAssistantSystemContext(params: {
         params.settings.ai_system_rules
           ? `توجيه إضافي للمنصة (دون تقييد الأسئلة العامة): ${params.settings.ai_system_rules}`
           : '',
-        'لا تنفّذ أي تعديلات إدارية أو تغييرات في النقاط لغير الشيخ.',
+        parentWhatsappInstruction || 'لا تنفّذ أي تعديلات إدارية أو تغييرات في النقاط لغير الشيخ.',
         compactRecitationInstruction,
         `المستخدم الحالي: ${params.userLabel}. أجب على سؤاله بدقة ووضوح وسرعة.`,
         imageInstruction,
@@ -2139,8 +2321,10 @@ function buildAssistantSystemContext(params: {
         .join('\n');
 
   return {
+    canSendParentWhatsapp,
     canExecuteSheikhCommands,
     allowPointsModification,
+    looksLikeParentWhatsappCmd,
     looksLikePlatformAdminCmd,
     looksLikeRecitation,
     systemInstruction,
@@ -2284,6 +2468,8 @@ export async function askQuranAssistant(params: {
 
   const activeTools = ctx.looksLikePlatformAdminCmd
     ? [{ functionDeclarations: SHEIKH_TOOL_DECLARATIONS }]
+    : ctx.looksLikeParentWhatsappCmd
+    ? [{ functionDeclarations: [SEND_PARENT_WHATSAPP_TOOL] }]
     : ctx.looksLikeRecitation
     ? [{ functionDeclarations: [PLAY_QURAN_RECITATION_TOOL] }]
     : undefined;
@@ -2416,7 +2602,10 @@ export async function askQuranAssistant(params: {
             }
 
             onlyRecitationCalled = false;
-            if (!ctx.canExecuteSheikhCommands) {
+            const allowToolExecution =
+              ctx.canExecuteSheikhCommands ||
+              (ctx.canSendParentWhatsapp && toolName === 'send_parent_whatsapp_message');
+            if (!allowToolExecution) {
               functionResponseParts.push({
                 functionResponse: {
                   id: call.id,
@@ -2894,7 +3083,7 @@ const CANONICAL_BUTTON_STEPS: Record<TourSceneKey, TourButtonStep[]> = {
     {
       targetId: 'quick_accounts',
       buttonLabel: 'الحسابات المرتبطة و«فيديو الشرح» و«تثبيت التطبيق»',
-      explanation: 'تظهر هنا حسابات الطلاب المرتبطة على نفس الجهاز (حتى 3 حسابات) للدخول بنقرة واحدة، مع أزرار تثبيت التطبيق ومشاهدة فيديو الشرح.',
+      explanation: 'تظهر هنا حسابات الطلاب المرتبطة على نفس الجهاز (حتى 5 حسابات) للدخول بنقرة واحدة، مع أزرار تثبيت التطبيق ومشاهدة فيديو الشرح.',
     },
   ],
   topbar_overview: [
@@ -3086,13 +3275,13 @@ const CANONICAL_BUTTON_STEPS: Record<TourSceneKey, TourButtonStep[]> = {
     },
     {
       targetId: 'btn_std_switcher',
-      buttonLabel: 'زر «تبديل الحساب (3/3)»',
-      explanation: 'ميزة مخصصة للأسرة لربط حتى 3 حسابات طلاب على نفس الهاتف والتبديل بين حسابات الأبناء بلمسة واحدة دون خروج.',
+      buttonLabel: 'زر «تبديل الحساب (5/5)»',
+      explanation: 'ميزة مخصصة للأسرة لربط حتى 5 حسابات على نفس الهاتف والتبديل بين الحسابات بلمسة واحدة دون خروج.',
     },
     {
       targetId: 'btn_std_add_remove',
       buttonLabel: 'أزرار «إضافة حساب طالب آخر» و«إزالة»',
-      explanation: 'تتيح ربط حساب طالب جديد بنفس الجهاز (بحد أقصى 3 حسابات) أو إزالة حساب مرتبط بنقرة واحدة.',
+      explanation: 'تتيح ربط حساب جديد بنفس الجهاز (بحد أقصى 5 حسابات) أو إزالة حساب مرتبط بنقرة واحدة.',
     },
   ],
   leaderboard_telegram: [
@@ -3155,11 +3344,11 @@ function buildCuratedPlatformTourScript(
       summaryPoints: [
         'اختيار تبويب الطالب أو المعلم أو الشيخ أو فريق العمل',
         'حقول الدخول مع أيقونة إظهار كلمة المرور وإنشاء حساب جديد',
-        'الدخول السريع حتى 3 طلاب على الجهاز وتثبيت التطبيق PWA',
+        'الدخول السريع حتى 5 حسابات على الجهاز وتثبيت التطبيق PWA',
       ],
       buttonSteps: CANONICAL_BUTTON_STEPS.intro_auth,
       narration:
-        'أهلاً بكم في جولة الدليل الشامل داخل منصة الشيخ عمارة السعدني رحمه الله. نبدأ من بوابة الدخول: في الأعلى أربعة أزرار للتبويب بين الطالب والمعلم والشيخ وفريق العمل. بعد كتابة بياناتك وتجربة أيقونة العين لإظهار كلمة المرور، تضغط زر دخول أو زر إنشاء حساب جديد، كما تجد بالأسفل أزرار الدخول السريع لثلاثة حسابات طلاب وزر تثبيت التطبيق PWA.',
+        'أهلاً بكم في جولة الدليل الشامل داخل منصة الشيخ عمارة السعدني رحمه الله. نبدأ من بوابة الدخول: في الأعلى أربعة أزرار للتبويب بين الطالب والمعلم والشيخ وفريق العمل. بعد كتابة بياناتك وتجربة أيقونة العين لإظهار كلمة المرور، تضغط زر دخول أو زر إنشاء حساب جديد، كما تجد بالأسفل أزرار الدخول السريع لخمسة حسابات وزر تثبيت التطبيق PWA.',
       durationHintSec: 21,
     },
     {
@@ -3294,16 +3483,16 @@ function buildCuratedPlatformTourScript(
       id: 'scene_10_student_portal',
       sceneKey: 'student_portal',
       sidebarLabel: SIDEBAR_LABELS.student_portal,
-      title: 'لوحة الطالب الكاملة وتبديل حتى 3 حسابات على الجهاز',
+      title: 'لوحة الطالب الكاملة وتبديل حتى 5 حسابات على الجهاز',
       badge: 'بوابة الطالب',
       summaryPoints: [
         'تبويبات الماضي واللوح والنقاط والحضور والإشعارات وحسابي',
         'زر طلب الجائزة الآن من كتالوج المكافآت',
-        'زر تبديل الحساب للتنقل بين 3 طلاب على نفس الجهاز',
+        'زر تبديل الحساب للتنقل بين 5 حسابات على نفس الجهاز',
       ],
       buttonSteps: CANONICAL_BUTTON_STEPS.student_portal,
       narration:
-        'والآن نقلب داخل واجهة الطالب: يرى الطالب في الأعلى وفي القائمة أزرار لوحة الطالب والماضي واللوح والنقاط والحضور والإشعارات وحسابي. وفي صفحة المكافآت يضغط زر طلب الجائزة الآن عند اكتمال نقاطه. كما يوجد زر تبديل الحساب لفتح نافذة التنقل السريع بين حتى ثلاثة إخوة على نفس الهاتف بأزرار إضافة حساب وإزالة.',
+        'والآن نقلب داخل واجهة الطالب: يرى الطالب في الأعلى وفي القائمة أزرار لوحة الطالب والماضي واللوح والنقاط والحضور والإشعارات وحسابي. وفي صفحة المكافآت يضغط زر طلب الجائزة الآن عند اكتمال نقاطه. كما يوجد زر تبديل الحساب لفتح نافذة التنقل السريع بين حتى خمسة حسابات على نفس الهاتف بأزرار إضافة حساب وإزالة.',
       durationHintSec: 21,
     },
     {
