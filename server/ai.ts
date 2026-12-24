@@ -2211,9 +2211,17 @@ type AiModelAttempt = {
   delayMs: number;
 };
 
-function buildOrderedModelAttempts(): AiModelAttempt[] {
+function buildOrderedModelAttempts(preferStrongToolCalling = false): AiModelAttempt[] {
   const liteHealthy = !isModelInCooldown('gemini-3.5-flash-lite');
   const hydrogenHealthy = !isModelInCooldown('gemini-4-hydrogen');
+
+  if (preferStrongToolCalling && hydrogenHealthy) {
+    return [
+      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 18_000, delayMs: 0 },
+      { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12_000, delayMs: 0 },
+      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20_000, delayMs: 450 },
+    ];
+  }
 
   if (!liteHealthy && hydrogenHealthy) {
     return [
@@ -2238,6 +2246,7 @@ function buildAssistantSystemContext(params: {
   userLabel: string;
   settings: Omit<CachedAiSettings, 'expiresAt'>;
   hasImage: boolean;
+  history?: AIChatHistoryItem[];
 }) {
   const canSendParentWhatsapp = params.userRole === 'sheikh' || params.userRole === 'team';
   const canExecuteSheikhCommands =
@@ -2246,11 +2255,21 @@ function buildAssistantSystemContext(params: {
     params.userRole === 'sheikh' || Boolean(params.settings.ai_allow_points_modification);
 
   const normPrompt = normalizeArabicCommand(params.prompt);
-  const looksLikeParentWhatsappCmd =
+  const parentWhatsappRegex =
+    /(?:واتس|واتساب|whatsapp|اولياء|ولي\s*امر|وليه\s*امر|الاهل|للاهل|اهالي|ابعت|ابعث|بعت|ارسل|ارسال|ودي|وصل|انشر|مسج|رساله|رسايل|رسائل|نسق|تنسق|صيغ|صياغه|اكتبلي|بلغ|خبر|اعلم|قولهم|احتفال|حفل|اعلان|تنويه|تذكير|عاجل|تهنئه|دعوه|مسابقه|امتحان|اختبار|تاجيل|موعد)/;
+  const recentHistoryMentionsWhatsapp =
     canSendParentWhatsapp &&
-    /(?:واتس|واتساب|اولياء|ولي\s*امر|ابعت|ابعتها|ابعتلهم|ارسل|ارسلها|ارسال|رساله|رسايل|رسائل|نسق|نسقلي|صيغ|صيغه|بلغ|احتفال|حفل|اعلان|تنويه|تذكير|عاجل|تهنئه|دعوه)/.test(
+    Array.isArray(params.history) &&
+    params.history
+      .slice(-6)
+      .some((item) => parentWhatsappRegex.test(normalizeArabicCommand(item?.text || '')));
+  const looksLikeFollowUpSend =
+    /(?:^|\s)(?:تمام|موافق|ماشي|يلا|ايوه|ايوة|نعم|توكل|نفذ|ابعت|ابعث|ارسل|ابعتها|ابعثها|ارسلها|ابعتلهم|ابعثلهم|ارسللهم|للكل|للجميع|فقط|بس)(?:\s|$)/.test(
       normPrompt
     );
+  const looksLikeParentWhatsappCmd =
+    canSendParentWhatsapp &&
+    (parentWhatsappRegex.test(normPrompt) || (recentHistoryMentionsWhatsapp && looksLikeFollowUpSend));
   const looksLikePlatformAdminCmd =
     canExecuteSheikhCommands &&
     (looksLikeParentWhatsappCmd ||
@@ -2284,9 +2303,10 @@ function buildAssistantSystemContext(params: {
   const parentWhatsappInstruction =
     canSendParentWhatsapp && looksLikeParentWhatsappCmd
       ? [
-          `لديك صلاحية إرسال رسائل واتساب لأولياء أمور طلاب «${params.settings.academy_name}» عبر أداة send_parent_whatsapp_message (تُرسل تلقائياً لأرقام الأب والأم المسجلة بدون تكرار للإخوة).`,
+          `مهم جداً: لديك بالفعل صلاحية حقيقية وفعّالة لإرسال رسائل واتساب مباشرة لأولياء أمور طلاب «${params.settings.academy_name}» عبر أداة send_parent_whatsapp_message المتصلة ببوابة واتساب المنصة (تُرسل تلقائياً لأرقام الأب والأم المسجلة مع منع التكرار للإخوة).`,
+          '- ممنوع تماماً أن تقول «بما أنني مساعد ذكي نصي لا يمكنني إرسال رسائل واتساب» أو تطلب من المستخدم نسخ الرسالة وإرسالها بنفسه! أنت قادر على الإرسال الفعلي عبر الأداة.',
           '- إذا طلب المستخدم تنسيق/صياغة/كتابة رسالة فقط دون أمر إرسال: نسّق الرسالة بأسلوب عربي راقٍ وجذاب (تحية إسلامية طيبة، تنسيق واتساب *بالخط العريض*، نقاط مرتبة، إيموجي هادئ، وتوقيع باسم منصة الشيخ عمارة السعدني رحمه الله) واعرضها عليه دون إرسالها وأخبره أن يقول «ابعتها» لإرسالها فوراً.',
-          '- إذا طلب المستخدم الإرسال صراحةً (مثل: ابعتها، أرسلها، نسقلي وابعتها، ابعت لولي أمر الطالب فلان، ابعت لكل أولياء الأمور، ابعت لحلقة فلان): نسّق الرسالة بطريقة جميلة ومؤثرة واستدعِ أداة send_parent_whatsapp_message فوراً (targetType="all_parents" للجميع، أو "group_parents" لحلقة معينة، أو "student_parent" مع studentIdentifier لطالب محدد).',
+          '- إذا طلب المستخدم الإرسال صراحةً (مثل: ابعتها، ابعثها، أرسلها، نسقلي وابعتها، ابعت لولي أمر الطالب فلان، ابعت لكل أولياء الأمور، ابعت لحلقة فلان، تمام ابعتها): نسّق الرسالة بطريقة جميلة ومؤثرة واستدعِ أداة send_parent_whatsapp_message فوراً (targetType="all_parents" للجميع، أو "group_parents" لحلقة معينة مع groupName، أو "student_parent" مع studentIdentifier لطالب محدد).',
           '- بعد تنفيذ الأداة اعرض النص المنسق الذي تم إرساله، واذكر العدد الفعلي للأرقام التي استلمت الرسالة (sentCount/totalCount) كما عاد من الأداة بدقة، وإذا فشل الإرسال اذكر سبب الخطأ بوضوح.',
         ].join('\n')
       : '';
@@ -2440,6 +2460,7 @@ export async function askQuranAssistant(params: {
     userLabel: params.userLabel,
     settings,
     hasImage: Boolean(params.image?.base64),
+    history: params.history,
   });
 
   const instant = await tryInstantAssistantPaths({
@@ -2487,6 +2508,7 @@ export async function askQuranAssistant(params: {
     const contents = buildAlternatingContents(params.history, params.prompt, params.image);
     const actionsExecuted: ExecutedAIAction[] = [];
     let recitationPayload: QuranRecitationPayload | null = null;
+    let lastSentWhatsappMessage: string | null = null;
     let reply = '';
 
     try {
@@ -2622,6 +2644,12 @@ export async function askQuranAssistant(params: {
               label: params.userLabel,
               allowPointsModification: ctx.allowPointsModification,
             });
+            if (toolName === 'send_parent_whatsapp_message') {
+              const maybeMsg = (execRes.result as Record<string, unknown> | undefined)?.messageSent;
+              if (typeof maybeMsg === 'string' && maybeMsg.trim()) {
+                lastSentWhatsappMessage = maybeMsg.trim();
+              }
+            }
             actionsExecuted.push(execRes.actionLog);
             functionResponseParts.push({
               functionResponse: {
@@ -2650,7 +2678,11 @@ export async function askQuranAssistant(params: {
           }
 
           if (!hasInspectionTool && actionsExecuted.length > 0 && actionsExecuted.every((a) => a.ok)) {
-            reply = `تم التنفيذ فوراً: ${actionsExecuted.map((a) => a.summary).join('، ')}.`;
+            if (lastSentWhatsappMessage) {
+              reply = `✅ تم التنفيذ فوراً: ${actionsExecuted.map((a) => a.summary).join('، ')}.\n\n📨 *نص الرسالة التي تم إرسالها:*\n${lastSentWhatsappMessage}`;
+            } else {
+              reply = `تم التنفيذ فوراً: ${actionsExecuted.map((a) => a.summary).join('، ')}.`;
+            }
             break;
           }
 
@@ -2700,7 +2732,7 @@ export async function askQuranAssistant(params: {
     }
   };
 
-  const attempts = buildOrderedModelAttempts();
+  const attempts = buildOrderedModelAttempts(ctx.looksLikeParentWhatsappCmd);
   let lastErr: unknown = null;
 
   // For pure Q&A (no mutating tools), race primary + hedged backup if primary takes > 4.2s
@@ -2849,6 +2881,7 @@ export async function askQuranAssistantStream(params: {
     userLabel: params.userLabel,
     settings,
     hasImage: Boolean(params.image?.base64),
+    history: params.history,
   });
 
   const instant = await tryInstantAssistantPaths({
@@ -2866,7 +2899,7 @@ export async function askQuranAssistantStream(params: {
   }
 
   // Tool-calling or Quran recitation requests use the fast resilient non-stream engine and emit final text
-  if (ctx.looksLikePlatformAdminCmd || ctx.looksLikeRecitation) {
+  if (ctx.looksLikePlatformAdminCmd || ctx.looksLikeParentWhatsappCmd || ctx.looksLikeRecitation) {
     const res = await askQuranAssistant({
       prompt: params.prompt,
       userRole: params.userRole,
