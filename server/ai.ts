@@ -3,7 +3,12 @@ import { GoogleGenAI, ThinkingLevel, Type, type Content, type FunctionDeclaratio
 import { db, isServerlessRuntime, logAudit, logTechnical } from './db.ts';
 import { createNotification, getStudentPointsSummary, markStudentAttendance } from './pointsAndAttendance.ts';
 import { getAcademyDateString, hashSecret, normalizePhone } from './security.ts';
-import { getAllParentPhones, sendWhatsappBulkParents } from './whatsappBridge.ts';
+import {
+  getAllParentPhones,
+  getBestParentPhone,
+  normalizeBridgeParentPhone,
+  sendWhatsappBulkParents,
+} from './whatsappBridge.ts';
 import {
   evaluateWirdSession,
   formatPointsSigned,
@@ -518,7 +523,8 @@ const SHEIKH_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         },
         message: {
           type: Type.STRING,
-          description: 'نص رسالة الواتساب النهائي المنسق بطريقة جميلة ومهذبة باللغة العربية (يدعم تنسيق واتساب مثل *عريض*)',
+          description:
+            'متن رسالة الواتساب المنسق بطريقة جميلة ومهذبة باللغة العربية (يدعم تنسيق واتساب مثل *عريض*). سيقوم النظام تلقائياً بتخصيص التحية في بداية كل رسالة باسم كل ولي أمر وأسماء جميع أبنائه، ودمج الإخوة المشتركين في نفس الرقم برسالة واحدة.',
         },
       },
       required: ['targetType', 'message'],
@@ -1353,7 +1359,7 @@ async function executeSheikhTool(
         };
 
         let targetStudents: ParentPhoneRow[] = [];
-        let recipientLabel = 'رسالة جماعية لأولياء الأمور (المساعد الذكي)';
+        let recipientLabel = 'رسالة جماعية مخصصة لأولياء الأمور (المساعد الذكي)';
 
         if (targetType === 'student_parent') {
           const ident = String(args.studentIdentifier || '').trim();
@@ -1373,7 +1379,7 @@ async function executeSheikhTool(
             throw new Error('تعذر جلب بيانات ولي أمر الطالب.');
           }
           targetStudents = [row];
-          recipientLabel = `رسالة لولي أمر ${row.full_name} (المساعد الذكي)`;
+          recipientLabel = `رسالة مخصصة لولي أمر ${row.full_name} (المساعد الذكي)`;
         } else if (targetType === 'group_parents') {
           const gName = String(args.groupName || '').trim();
           if (!gName) {
@@ -1394,7 +1400,7 @@ async function executeSheikhTool(
              ORDER BY id ASC`,
             group.id
           );
-          recipientLabel = `رسالة لأولياء أمور ${group.name} (المساعد الذكي)`;
+          recipientLabel = `رسالة مخصصة لأولياء أمور ${group.name} (المساعد الذكي)`;
         } else {
           targetStudents = await db.all<ParentPhoneRow>(
             `SELECT id, full_name, student_code, phone, mother_phone, parent_whatsapp
@@ -1408,22 +1414,225 @@ async function executeSheikhTool(
           throw new Error('لا يوجد طلاب نشطون في النطاق المحدد لإرسال الرسالة.');
         }
 
-        const uniquePhones = new Set<string>();
+        // Helper: split Arabic student full name into first name + inferred father/family name
+        const COMPOUND_FIRST_PREFIXES = new Set([
+          'عبد',
+          'ابو',
+          'أبو',
+          'ابا',
+          'أبا',
+          'ابي',
+          'أبي',
+          'ام',
+          'أم',
+          'امه',
+          'أمة',
+        ]);
+        const COMPOUND_SECOND_WORDS = new Set([
+          'الدين',
+          'العابدين',
+          'الزهراء',
+          'الله',
+          'الاسلام',
+          'الإسلام',
+          'الهدي',
+          'الهدى',
+          'الحق',
+          'الرحمن',
+          'الرحيم',
+          'النور',
+        ]);
+        const splitArabicStudentName = (rawFullName: string) => {
+          const clean = String(rawFullName || '').trim().replace(/\s+/g, ' ');
+          const tokens = clean.split(' ').filter(Boolean);
+          if (tokens.length === 0) {
+            return { fullName: 'الطالب', firstName: 'الطالب', parentName: '' };
+          }
+          const t0 = tokens[0].replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه');
+          let firstCount = 1;
+          if (tokens.length >= 2) {
+            const t1Raw = tokens[1];
+            const t1Norm = t1Raw.replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي');
+            if (
+              COMPOUND_FIRST_PREFIXES.has(tokens[0]) ||
+              COMPOUND_FIRST_PREFIXES.has(t0) ||
+              COMPOUND_SECOND_WORDS.has(t1Raw) ||
+              COMPOUND_SECOND_WORDS.has(t1Norm)
+            ) {
+              firstCount = tokens.length >= 3 ? 2 : 1;
+            }
+          }
+          const firstName = tokens.slice(0, firstCount).join(' ');
+          const parentName = tokens.slice(firstCount).join(' ').trim();
+          return { fullName: clean, firstName, parentName };
+        };
+
+        const formatArabicBoldList = (names: string[]) => {
+          const clean = names.filter(Boolean);
+          if (clean.length === 0) return '';
+          if (clean.length === 1) return `*${clean[0]}*`;
+          if (clean.length === 2) return `*${clean[0]}* و*${clean[1]}*`;
+          return `${clean.slice(0, -1).map((n) => `*${n}*`).join('، ')}، و*${clean[clean.length - 1]}*`;
+        };
+
+        const stripLeadingGreeting = (raw: string) => {
+          let text = raw.trim();
+          // Avoid repeating "السلام عليكم" when we prepend the personalized greeting header
+          text = text.replace(
+            /^(?:[^\n]*السلام\s+عليكم[^\n]*\n+)(?:[^\n]*(?:ولي|ولية|أهلاً|اهلا|تحية|السادة|الأفاضل)[^\n]*\n+)?/i,
+            ''
+          );
+          return text.trim() || raw.trim();
+        };
+
+        type ChildEntry = {
+          id: number;
+          fullName: string;
+          firstName: string;
+          parentName: string;
+        };
+        type PhoneRecipientGroup = {
+          phone: string;
+          children: Map<number, ChildEntry>;
+          isFatherPhone: boolean;
+          isMotherPhone: boolean;
+        };
+
+        const recipientGroups = new Map<string, PhoneRecipientGroup>();
+        const registerPhoneChild = (
+          phone: string,
+          child: ChildEntry,
+          kind: 'father' | 'mother'
+        ) => {
+          let entry = recipientGroups.get(phone);
+          if (!entry) {
+            entry = {
+              phone,
+              children: new Map<number, ChildEntry>(),
+              isFatherPhone: false,
+              isMotherPhone: false,
+            };
+            recipientGroups.set(phone, entry);
+          }
+          if (kind === 'father') entry.isFatherPhone = true;
+          if (kind === 'mother') entry.isMotherPhone = true;
+          if (!entry.children.has(child.id)) {
+            entry.children.set(child.id, child);
+          }
+        };
+
         for (const st of targetStudents) {
-          const phones = getAllParentPhones({
+          const parsedChild: ChildEntry = {
+            id: st.id,
+            ...splitArabicStudentName(st.full_name),
+          };
+          const primaryPhone = getBestParentPhone({
+            phone: st.phone,
+            parent_whatsapp: st.parent_whatsapp,
+          });
+          const motherPhone = normalizeBridgeParentPhone(st.mother_phone);
+          const allFallback = primaryPhone || motherPhone ? [] : getAllParentPhones({
             phone: st.phone,
             mother_phone: st.mother_phone,
             parent_whatsapp: st.parent_whatsapp,
           });
-          for (const p of phones) {
-            uniquePhones.add(p);
+
+          if (primaryPhone) {
+            registerPhoneChild(primaryPhone, parsedChild, 'father');
+          }
+          if (motherPhone) {
+            registerPhoneChild(motherPhone, parsedChild, 'mother');
+          }
+          for (const p of allFallback) {
+            registerPhoneChild(p, parsedChild, 'father');
           }
         }
 
-        const reports = Array.from(uniquePhones).map((phone) => ({
-          phone,
-          message,
-        }));
+        const hasPlaceholders =
+          /\{(?:parent_name|اسم_ولي_الأمر|اسم_ولي_الامر|children_names|اسماء_الابناء|أسماء_الأبناء|student_name|اسم_الطالب)\}/.test(
+            message
+          );
+        const bodyWithoutDupGreeting = hasPlaceholders ? message : stripLeadingGreeting(message);
+
+        let sharedFamilyPhonesCount = 0;
+        const reports: Array<{ phone: string; message: string }> = [];
+
+        for (const group of recipientGroups.values()) {
+          const childrenList = Array.from(group.children.values());
+          if (childrenList.length === 0) continue;
+          if (childrenList.length > 1) {
+            sharedFamilyPhonesCount += 1;
+          }
+
+          // Pick the most frequent (then longest) non-empty father name across the children on this phone
+          const parentNameCounts = new Map<string, { display: string; count: number }>();
+          for (const c of childrenList) {
+            if (!c.parentName) continue;
+            const key = normalizeArabicCommand(c.parentName);
+            const cur = parentNameCounts.get(key);
+            if (cur) {
+              cur.count += 1;
+            } else {
+              parentNameCounts.set(key, { display: c.parentName, count: 1 });
+            }
+          }
+          const bestParentEntry = Array.from(parentNameCounts.values()).sort(
+            (a, b) => b.count - a.count || b.display.length - a.display.length
+          )[0];
+          const inferredFatherName = bestParentEntry?.display || '';
+          const allShareSameFather =
+            parentNameCounts.size === 1 && childrenList.every((c) => Boolean(c.parentName));
+
+          const isMotherOnly = group.isMotherPhone && !group.isFatherPhone;
+          const parentDisplayName = isMotherOnly
+            ? `ولية الأمر الفاضلة أم ${childrenList[0].firstName}`
+            : inferredFatherName
+            ? `ولي الأمر الفاضل أ/ ${inferredFatherName}`
+            : 'ولي الأمر الفاضل';
+
+          const childrenInlineList =
+            childrenList.length === 1
+              ? `*${childrenList[0].fullName}*`
+              : allShareSameFather
+              ? formatArabicBoldList(childrenList.map((c) => c.firstName))
+              : formatArabicBoldList(childrenList.map((c) => c.fullName));
+
+          const childrenHeaderLine =
+            childrenList.length === 1
+              ? `بخصوص الطالب/ة: ${childrenInlineList}`
+              : `بخصوص الأبناء الكرام: ${childrenInlineList}`;
+
+          let personalizedMessage: string;
+          if (hasPlaceholders) {
+            personalizedMessage = message
+              .replace(/\{(?:parent_name|اسم_ولي_الأمر|اسم_ولي_الامر)\}/g, parentDisplayName)
+              .replace(
+                /\{(?:children_names|اسماء_الابناء|أسماء_الأبناء|student_name|اسم_الطالب)\}/g,
+                childrenInlineList
+              );
+          } else {
+            personalizedMessage = [
+              'السلام عليكم ورحمة الله وبركاته 🌿',
+              isMotherOnly
+                ? `ولية الأمر الفاضلة *أم ${childrenList[0].firstName}*،`
+                : inferredFatherName
+                ? `ولي الأمر الفاضل أ/ *${inferredFatherName}*،`
+                : 'ولي الأمر الفاضل،',
+              childrenHeaderLine,
+              '',
+              bodyWithoutDupGreeting,
+            ].join('\n');
+          }
+
+          if (personalizedMessage.length > 4000) {
+            personalizedMessage = personalizedMessage.slice(0, 4000).trim();
+          }
+
+          reports.push({
+            phone: group.phone,
+            message: personalizedMessage,
+          });
+        }
 
         if (reports.length === 0) {
           throw new Error('لا توجد أرقام واتساب صالحة مسجلة لأولياء الأمور في النطاق المحدد.');
@@ -1443,13 +1652,17 @@ async function executeSheikhTool(
           action: sendRes.ok ? 'ai_sent_parent_whatsapp' : 'ai_failed_parent_whatsapp',
           targetType,
           targetId: targetType === 'student_parent' ? targetStudents[0]?.id ?? null : null,
-          details: `${recipientLabel} — تم إرسال ${sendRes.sentCount}/${sendRes.totalCount}${
+          details: `${recipientLabel} — تم إرسال ${sendRes.sentCount}/${sendRes.totalCount} (أرقام إخوة مدمجة: ${sharedFamilyPhonesCount})${
             sendRes.errors[0]?.reason ? ` | السبب: ${sendRes.errors[0].reason}` : ''
           }`,
         }).catch(() => undefined);
 
+        const siblingsNote =
+          sharedFamilyPhonesCount > 0
+            ? `، وتم دمج الإخوة المشتركين في ${sharedFamilyPhonesCount} رقم برسالة واحدة لكل أسرة`
+            : '';
         const summary = sendRes.ok
-          ? `تم إرسال الرسالة عبر واتساب إلى ${sendRes.sentCount} من أصل ${sendRes.totalCount} رقم ولي أمر (${targetStudents.length} طالب).`
+          ? `تم إرسال رسالة مخصصة باسم كل ولي أمر وأبنائه عبر واتساب إلى ${sendRes.sentCount} من أصل ${sendRes.totalCount} رقم (${targetStudents.length} طالب${siblingsNote}).`
           : sendRes.error || sendRes.errors[0]?.reason || 'تعذر إرسال الرسالة عبر واتساب.';
 
         return {
@@ -1458,11 +1671,12 @@ async function executeSheikhTool(
             targetType,
             studentsCount: targetStudents.length,
             uniquePhonesCount: reports.length,
+            sharedFamilyPhonesCount,
             sentCount: sendRes.sentCount,
             totalCount: sendRes.totalCount,
             failedCount: sendRes.failedCount,
             firstError: sendRes.errors[0]?.reason || sendRes.error || null,
-            messageSent: message,
+            messageSent: reports[0]?.message || message,
             targetLabel:
               targetType === 'student_parent'
                 ? targetStudents[0]?.full_name
@@ -1472,7 +1686,7 @@ async function executeSheikhTool(
           },
           actionLog: {
             tool: toolName,
-            label: 'إرسال رسالة واتساب لأولياء الأمور',
+            label: 'إرسال رسالة واتساب مخصصة لأولياء الأمور',
             ok: sendRes.ok,
             summary,
           },
@@ -2303,11 +2517,13 @@ function buildAssistantSystemContext(params: {
   const parentWhatsappInstruction =
     canSendParentWhatsapp && looksLikeParentWhatsappCmd
       ? [
-          `مهم جداً: لديك بالفعل صلاحية حقيقية وفعّالة لإرسال رسائل واتساب مباشرة لأولياء أمور طلاب «${params.settings.academy_name}» عبر أداة send_parent_whatsapp_message المتصلة ببوابة واتساب المنصة (تُرسل تلقائياً لأرقام الأب والأم المسجلة مع منع التكرار للإخوة).`,
+          `مهم جداً: لديك بالفعل صلاحية حقيقية وفعّالة لإرسال رسائل واتساب مباشرة لأولياء أمور طلاب «${params.settings.academy_name}» عبر أداة send_parent_whatsapp_message المتصلة ببوابة واتساب المنصة.`,
+          '- النظام يخصّص كل رسالة تلقائياً باسم كل ولي أمر وأسماء جميع أبنائه المسجلين على رقمه، ويدمج الإخوة المشتركين في نفس الرقم برسالة واحدة فقط تلقائياً (أما التقارير الأسبوعية فتبقى لكل طالب بشكل مستقل كما هي).',
           '- ممنوع تماماً أن تقول «بما أنني مساعد ذكي نصي لا يمكنني إرسال رسائل واتساب» أو تطلب من المستخدم نسخ الرسالة وإرسالها بنفسه! أنت قادر على الإرسال الفعلي عبر الأداة.',
-          '- إذا طلب المستخدم تنسيق/صياغة/كتابة رسالة فقط دون أمر إرسال: نسّق الرسالة بأسلوب عربي راقٍ وجذاب (تحية إسلامية طيبة، تنسيق واتساب *بالخط العريض*، نقاط مرتبة، إيموجي هادئ، وتوقيع باسم منصة الشيخ عمارة السعدني رحمه الله) واعرضها عليه دون إرسالها وأخبره أن يقول «ابعتها» لإرسالها فوراً.',
-          '- إذا طلب المستخدم الإرسال صراحةً (مثل: ابعتها، ابعثها، أرسلها، نسقلي وابعتها، ابعت لولي أمر الطالب فلان، ابعت لكل أولياء الأمور، ابعت لحلقة فلان، تمام ابعتها): نسّق الرسالة بطريقة جميلة ومؤثرة واستدعِ أداة send_parent_whatsapp_message فوراً (targetType="all_parents" للجميع، أو "group_parents" لحلقة معينة مع groupName، أو "student_parent" مع studentIdentifier لطالب محدد).',
-          '- بعد تنفيذ الأداة اعرض النص المنسق الذي تم إرساله، واذكر العدد الفعلي للأرقام التي استلمت الرسالة (sentCount/totalCount) كما عاد من الأداة بدقة، وإذا فشل الإرسال اذكر سبب الخطأ بوضوح.',
+          '- عند تمرير message إلى الأداة اكتب فقط متن الرسالة المنسق الجميل (تنسيق واتساب *بالخط العريض*، نقاط مرتبة، إيموجي هادئ، وتوقيع باسم منصة الشيخ عمارة السعدني رحمه الله) دون كتابة اسم طالب ثابت أو ترحيب متكرر، لأن النظام سيضيف ترحيباً مخصصاً باسم كل ولي أمر وأبنائه في أول كل رسالة تلقائياً.',
+          '- إذا طلب المستخدم تنسيق/صياغة/كتابة رسالة فقط دون أمر إرسال: نسّقها واعرضها عليه دون إرسالها وأخبره أن يقول «ابعتها» لإرسالها فوراً.',
+          '- إذا طلب المستخدم الإرسال صراحةً (مثل: ابعتها، ابعثها، أرسلها، نسقلي وابعتها، ابعت لولي أمر الطالب فلان، ابعت لكل أولياء الأمور، ابعت لحلقة فلان، تمام ابعتها): استدعِ أداة send_parent_whatsapp_message فوراً (targetType="all_parents" للجميع، أو "group_parents" لحلقة معينة مع groupName، أو "student_parent" مع studentIdentifier لطالب محدد).',
+          '- بعد تنفيذ الأداة اعرض مثالاً للرسالة المخصصة المرسلة واذكر العدد الفعلي للأرقام المستلمة (sentCount/totalCount) وعدد الأسر التي تم دمج إخوتها في رسالة واحدة.',
         ].join('\n')
       : '';
 
@@ -2679,7 +2895,7 @@ export async function askQuranAssistant(params: {
 
           if (!hasInspectionTool && actionsExecuted.length > 0 && actionsExecuted.every((a) => a.ok)) {
             if (lastSentWhatsappMessage) {
-              reply = `✅ تم التنفيذ فوراً: ${actionsExecuted.map((a) => a.summary).join('، ')}.\n\n📨 *نص الرسالة التي تم إرسالها:*\n${lastSentWhatsappMessage}`;
+              reply = `✅ تم التنفيذ فوراً: ${actionsExecuted.map((a) => a.summary).join('، ')}.\n\n📨 *نموذج من الرسالة المخصصة التي تم إرسالها:*\n${lastSentWhatsappMessage}`;
             } else {
               reply = `تم التنفيذ فوراً: ${actionsExecuted.map((a) => a.summary).join('، ')}.`;
             }

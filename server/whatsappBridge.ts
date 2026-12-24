@@ -1209,7 +1209,7 @@ export function normalizeBridgeParentPhone(raw: unknown): string {
   return '';
 }
 
-function getBestParentPhone(student: {
+export function getBestParentPhone(student: {
   parent_phone?: string | null;
   parentPhone?: string | null;
   parent_whatsapp?: string | null;
