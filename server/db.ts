@@ -708,13 +708,36 @@ const SQLITE_SCHEMA_SQL = `
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     target_role TEXT,
+    role_target TEXT,
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     type TEXT NOT NULL DEFAULT 'info',
+    link TEXT,
     is_read INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
+
+  CREATE TABLE IF NOT EXISTS absence_excuses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    student_name TEXT NOT NULL,
+    parent_phone TEXT NOT NULL,
+    parent_role TEXT NOT NULL DEFAULT 'أب',
+    absence_day TEXT NOT NULL,
+    absence_date TEXT NOT NULL,
+    excuse_text TEXT NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_absence_excuses_read_date ON absence_excuses(is_read, absence_date, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS absence_whatsapp_alerts (
+    student_id INTEGER NOT NULL,
+    absence_date TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (student_id, absence_date)
+  );
 
   CREATE TABLE IF NOT EXISTS student_support_conversations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1226,13 +1249,36 @@ const POSTGRES_SCHEMA_SQL = `
     id SERIAL PRIMARY KEY,
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     target_role TEXT,
+    role_target TEXT,
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     type TEXT NOT NULL DEFAULT 'info',
+    link TEXT,
     is_read INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
+
+  CREATE TABLE IF NOT EXISTS absence_excuses (
+    id SERIAL PRIMARY KEY,
+    student_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    student_name TEXT NOT NULL,
+    parent_phone TEXT NOT NULL,
+    parent_role TEXT NOT NULL DEFAULT 'أب',
+    absence_day TEXT NOT NULL,
+    absence_date TEXT NOT NULL,
+    excuse_text TEXT NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_absence_excuses_read_date ON absence_excuses(is_read, absence_date, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS absence_whatsapp_alerts (
+    student_id INTEGER NOT NULL,
+    absence_date TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (student_id, absence_date)
+  );
 
   CREATE TABLE IF NOT EXISTS student_support_conversations (
     id SERIAL PRIMARY KEY,
@@ -1544,6 +1590,8 @@ export async function initDatabase(): Promise<void> {
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS rewards_challenge_end_at TEXT;
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS flawless_recitation_points INTEGER NOT NULL DEFAULT 10;
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS weekly_off_days TEXT NOT NULL DEFAULT '';
+        ALTER TABLE notifications ADD COLUMN IF NOT EXISTS role_target TEXT;
+        ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link TEXT;
         DO $$
         BEGIN
           IF NOT EXISTS (
@@ -1788,6 +1836,13 @@ export async function initDatabase(): Promise<void> {
   }
   if (!userCols.some((c) => c.name === 'telegram_linked_at')) {
     await db.exec(`ALTER TABLE users ADD COLUMN telegram_linked_at TEXT;`);
+  }
+  const notifCols = await db.all<{ name: string }>(`PRAGMA table_info(notifications)`);
+  if (!notifCols.some((c) => c.name === 'role_target')) {
+    await db.exec(`ALTER TABLE notifications ADD COLUMN role_target TEXT;`);
+  }
+  if (!notifCols.some((c) => c.name === 'link')) {
+    await db.exec(`ALTER TABLE notifications ADD COLUMN link TEXT;`);
   }
   const rewardCols = await db.all<{ name: string }>(`PRAGMA table_info(rewards)`);
   if (!rewardCols.some((c) => c.name === 'challenge_id')) {

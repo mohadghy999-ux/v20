@@ -27,6 +27,7 @@ import {
   createNotification,
   getStudentPointsSummary,
   markStudentAttendance,
+  notifySheikhAndTeam,
   runAutoAbsenceJob,
 } from './pointsAndAttendance.ts';
 import {
@@ -36,7 +37,11 @@ import {
   partitionStudentWirds,
   roundToOneDecimal,
 } from './wirdScoring.ts';
-import { broadcastCommunityEvent, broadcastSupportEvent } from './realtime.ts';
+import {
+  broadcastAbsenceExcuseEvent,
+  broadcastCommunityEvent,
+  broadcastSupportEvent,
+} from './realtime.ts';
 import {
   authorizeLiveSyncChannel,
   getLatestLiveSyncState,
@@ -73,10 +78,13 @@ import {
 import {
   checkWhatsappConnectionStatus,
   fetchWhatsappGroups,
+  getArabicDayName,
+  getBestParentPhone,
   getEffectiveWhatsappGroupId,
   getEffectiveWhatsappServerUrl,
   getWhatsappStatusPayload,
   isValidWhatsappGroupId,
+  normalizeBridgeParentPhone,
   normalizeWhatsappServerUrl,
   requestWhatsappPairingCode,
   runScheduledWhatsappCron,
@@ -7877,6 +7885,396 @@ export function registerRoutes(app: Express): void {
     ah(async (req: AuthenticatedRequest, res) => {
       const result = await triggerLiveSyncEvent(req.auth!, req.body);
       res.json(result);
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // OFFICIAL META WHATSAPP CLOUD API WEBHOOK (PARENT ABSENCE EXCUSES)
+  // ---------------------------------------------------------------------------
+  const getWhatsappVerifyToken = () =>
+    String(process.env.WHATSAPP_VERIFY_TOKEN || '').trim() || 'omara_meta_verify_2026';
+
+  const normalizeMetaSenderPhone = (raw: unknown): string => {
+    const digits = String(raw ?? '')
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .replace(/\D/g, '');
+    if (!digits) return '';
+    // Convert Egyptian international 201xxxxxxxxx (or 00201xxxxxxxxx) to local 01xxxxxxxxx
+    if (/^00201[0125]\d{8}$/.test(digits)) {
+      return `0${digits.slice(4)}`;
+    }
+    if (/^201[0125]\d{8}$/.test(digits)) {
+      return `0${digits.slice(2)}`;
+    }
+    if (/^1[0125]\d{8}$/.test(digits)) {
+      return `0${digits}`;
+    }
+    return normalizeBridgeParentPhone(digits) || digits;
+  };
+
+  async function processMetaWhatsappWebhookPayload(body: unknown): Promise<void> {
+    if (!body || typeof body !== 'object') return;
+    const entries = Array.isArray((body as { entry?: unknown[] }).entry)
+      ? (body as { entry: Array<Record<string, unknown>> }).entry
+      : [];
+    if (entries.length === 0) return;
+
+    const todayDate = getAcademyDateString();
+    const todayDayName = getArabicDayName(todayDate);
+
+    // Preload active students once per webhook batch
+    const allStudents = await db.all<{
+      id: number;
+      full_name: string;
+      student_code: string | null;
+      group_id: number | null;
+      phone: string | null;
+      mother_phone: string | null;
+      parent_whatsapp: string | null;
+    }>(
+      `SELECT id, full_name, student_code, group_id, phone, mother_phone, parent_whatsapp
+       FROM users
+       WHERE role = 'student'
+       ORDER BY id ASC`
+    );
+
+    const absentTodayRows = await db.all<{ student_id: number }>(
+      `SELECT student_id FROM attendance_records WHERE attendance_date = ? AND status = 'absent'`,
+      todayDate
+    );
+    const absentTodaySet = new Set<number>(absentTodayRows.map((r) => Number(r.student_id)));
+
+    for (const entry of entries) {
+      const changes = Array.isArray(entry?.changes)
+        ? (entry.changes as Array<Record<string, unknown>>)
+        : [];
+      for (const change of changes) {
+        const value = change?.value as Record<string, unknown> | undefined;
+        const messages = Array.isArray(value?.messages)
+          ? (value.messages as Array<Record<string, unknown>>)
+          : [];
+        for (const msg of messages) {
+          const fromRaw = msg?.from;
+          const normalizedPhone = normalizeMetaSenderPhone(fromRaw);
+          if (!normalizedPhone) continue;
+
+          const textObj = msg?.text as { body?: unknown } | undefined;
+          const buttonObj = msg?.button as { text?: unknown } | undefined;
+          const interactiveObj = msg?.interactive as
+            | {
+                button_reply?: { title?: unknown };
+                list_reply?: { title?: unknown };
+              }
+            | undefined;
+
+          const excuseTextRaw =
+            typeof textObj?.body === 'string'
+              ? textObj.body
+              : typeof buttonObj?.text === 'string'
+              ? buttonObj.text
+              : typeof interactiveObj?.button_reply?.title === 'string'
+              ? interactiveObj.button_reply.title
+              : typeof interactiveObj?.list_reply?.title === 'string'
+              ? interactiveObj.list_reply.title
+              : '';
+
+          const excuseText = excuseTextRaw.trim().slice(0, 2000);
+          if (!excuseText) continue;
+
+          // Match sender phone against students' parent_phone / parent_whatsapp / mother_phone
+          const matchedFather: typeof allStudents = [];
+          const matchedMother: typeof allStudents = [];
+          for (const st of allStudents) {
+            const fatherPhone = getBestParentPhone({
+              phone: st.phone,
+              parent_whatsapp: st.parent_whatsapp,
+            });
+            const motherPhone = normalizeBridgeParentPhone(st.mother_phone);
+            if (fatherPhone && fatherPhone === normalizedPhone) {
+              matchedFather.push(st);
+            }
+            if (motherPhone && motherPhone === normalizedPhone) {
+              matchedMother.push(st);
+            }
+          }
+
+          const uniqueMatchedMap = new Map<number, (typeof allStudents)[number]>();
+          for (const s of [...matchedFather, ...matchedMother]) {
+            uniqueMatchedMap.set(s.id, s);
+          }
+          const matchedSiblings = Array.from(uniqueMatchedMap.values());
+          const parentRole: 'أب' | 'أم' =
+            matchedMother.length > 0 && matchedFather.length === 0 ? 'أم' : 'أب';
+
+          let linkedStudentId: number | null = null;
+          let linkedStudentName = `ولي أمر (${normalizedPhone})`;
+
+          if (matchedSiblings.length === 1) {
+            linkedStudentId = matchedSiblings[0].id;
+            linkedStudentName = matchedSiblings[0].full_name;
+          } else if (matchedSiblings.length > 1) {
+            const absentSiblings = matchedSiblings.filter((s) => absentTodaySet.has(s.id));
+            const chosen = absentSiblings.length > 0 ? absentSiblings : matchedSiblings;
+            linkedStudentId = chosen[0].id;
+            linkedStudentName = chosen.map((s) => s.full_name).join('، ');
+          }
+
+          const nowIso = new Date().toISOString();
+          const info = await db.run(
+            `INSERT INTO absence_excuses (
+              student_id, student_name, parent_phone, parent_role,
+              absence_day, absence_date, excuse_text, is_read, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+            linkedStudentId,
+            linkedStudentName,
+            normalizedPhone,
+            parentRole,
+            todayDayName,
+            todayDate,
+            excuseText,
+            nowIso
+          );
+
+          const insertedRow = {
+            id: info.lastInsertRowid,
+            student_id: linkedStudentId,
+            student_name: linkedStudentName,
+            parent_phone: normalizedPhone,
+            parent_role: parentRole,
+            absence_day: todayDayName,
+            absence_date: todayDate,
+            excuse_text: excuseText,
+            is_read: 0,
+            created_at: nowIso,
+          };
+
+          broadcastAbsenceExcuseEvent(insertedRow);
+          broadcastCommunityEvent('platform:data_changed', { reason: 'absence_excuse_received' });
+
+          await notifySheikhAndTeam({
+            title: `عذر غياب جديد (${parentRole}) — ${linkedStudentName}`,
+            body: excuseText.length > 120 ? `${excuseText.slice(0, 120)}...` : excuseText,
+            type: 'excuse',
+            link: 'excuses',
+          });
+        }
+      }
+    }
+  }
+
+  // GET /api/whatsapp/webhook — Meta verification challenge
+  app.get('/api/whatsapp/webhook', (req, res) => {
+    const mode = String(req.query['hub.mode'] || '');
+    const token = String(req.query['hub.verify_token'] || '');
+    const challenge = String(req.query['hub.challenge'] || '');
+    const expectedToken = getWhatsappVerifyToken();
+
+    const tokenBuf = Buffer.from(token);
+    const expectedBuf = Buffer.from(expectedToken);
+    const tokensMatch =
+      tokenBuf.length === expectedBuf.length &&
+      tokenBuf.length > 0 &&
+      crypto.timingSafeEqual(tokenBuf, expectedBuf);
+
+    if (mode === 'subscribe' && tokensMatch) {
+      res.status(200).type('text/plain').send(challenge);
+      return;
+    }
+    res.status(403).send('Forbidden');
+  });
+
+  // POST /api/whatsapp/webhook — Always return HTTP 200 immediately to Meta
+  app.post('/api/whatsapp/webhook', (req, res) => {
+    res.status(200).send('EVENT_RECEIVED');
+    const payload = req.body;
+    setImmediate(() => {
+      void processMetaWhatsappWebhookPayload(payload).catch((err) => {
+        void logTechnical(
+          'warn',
+          'whatsapp_webhook',
+          'تعذر معالجة رسالة واردة من Webhook الواتساب',
+          err instanceof Error ? err.message : String(err)
+        ).catch(() => undefined);
+      });
+    });
+  });
+
+  // Webhook info for easy copy-paste inside "التقارير والإتصالات"
+  app.get(
+    '/api/admin/whatsapp/webhook-info',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req, res) => {
+      const origin = getRequestOriginUrl(req) || `https://${req.get('host') || 'localhost'}`;
+      const callbackUrl = `${origin.replace(/^http:\/\//i, origin.includes('localhost') ? 'http://' : 'https://')}/api/whatsapp/webhook`;
+      res.json({
+        callbackUrl,
+        verifyToken: getWhatsappVerifyToken(),
+      });
+    })
+  );
+
+  // Absence Excuses Management (Sheikh & Team)
+  app.get(
+    '/api/admin/absence-excuses',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (_req, res) => {
+      const excuses = await db.all<{
+        id: number;
+        student_id: number | null;
+        student_name: string;
+        student_code: string | null;
+        group_name: string | null;
+        parent_phone: string;
+        parent_role: string;
+        absence_day: string;
+        absence_date: string;
+        excuse_text: string;
+        is_read: number;
+        created_at: string;
+      }>(
+        `SELECT ae.id, ae.student_id, ae.student_name, u.student_code, g.name AS group_name,
+                ae.parent_phone, ae.parent_role, ae.absence_day, ae.absence_date,
+                ae.excuse_text, ae.is_read, ae.created_at
+         FROM absence_excuses ae
+         LEFT JOIN users u ON u.id = ae.student_id
+         LEFT JOIN groups g ON g.id = u.group_id
+         ORDER BY ae.created_at DESC, ae.id DESC
+         LIMIT 200`
+      );
+      const unreadCount = excuses.filter((e) => !e.is_read).length;
+      res.json({ excuses, unreadCount });
+    })
+  );
+
+  app.post(
+    '/api/admin/absence-excuses/:id/read',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'معرف العذر غير صالح.' });
+        return;
+      }
+      await db.run('UPDATE absence_excuses SET is_read = 1 WHERE id = ?', id);
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/admin/absence-excuses/read-all',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (_req, res) => {
+      await db.run('UPDATE absence_excuses SET is_read = 1 WHERE is_read = 0');
+      res.json({ ok: true });
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // UNIFIED REAL-TIME IN-APP NOTIFICATIONS (ALL ROLES: SHEIKH, TEAM, TEACHER, STUDENT)
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/notifications',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const role = req.auth!.role;
+      let rows: Array<{
+        id: number;
+        user_id: number | null;
+        role_target: string | null;
+        target_role: string | null;
+        title: string;
+        body: string;
+        type: string;
+        link: string | null;
+        is_read: number;
+        created_at: string;
+      }> = [];
+
+      if (req.auth!.kind === 'team') {
+        rows = await db.all(
+          `SELECT id, user_id, COALESCE(role_target, target_role) AS role_target, target_role,
+                  title, body, type, link, is_read, created_at
+           FROM notifications
+           WHERE role_target = 'team' OR target_role = 'team'
+           ORDER BY created_at DESC, id DESC
+           LIMIT 40`
+        );
+      } else {
+        const uid = req.auth!.userId!;
+        rows = await db.all(
+          `SELECT id, user_id, COALESCE(role_target, target_role) AS role_target, target_role,
+                  title, body, type, link, is_read, created_at
+           FROM notifications
+           WHERE user_id = ?
+              OR (user_id IS NULL AND (role_target = ? OR target_role = ?))
+           ORDER BY created_at DESC, id DESC
+           LIMIT 40`,
+          uid,
+          role,
+          role
+        );
+      }
+
+      const unreadCount = rows.filter((n) => !n.is_read).length;
+      res.json({ notifications: rows, unreadCount });
+    })
+  );
+
+  app.post(
+    '/api/notifications/:id/read',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'معرف الإشعار غير صالح.' });
+        return;
+      }
+      if (req.auth!.kind === 'team') {
+        await db.run(
+          `UPDATE notifications SET is_read = 1 WHERE id = ? AND (role_target = 'team' OR target_role = 'team')`,
+          id
+        );
+      } else {
+        const uid = req.auth!.userId!;
+        const role = req.auth!.role;
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE id = ? AND (user_id = ? OR (user_id IS NULL AND (role_target = ? OR target_role = ?)))`,
+          id,
+          uid,
+          role,
+          role
+        );
+      }
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/notifications/read-all',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      if (req.auth!.kind === 'team') {
+        await db.run(
+          `UPDATE notifications SET is_read = 1 WHERE (role_target = 'team' OR target_role = 'team') AND is_read = 0`
+        );
+      } else {
+        const uid = req.auth!.userId!;
+        const role = req.auth!.role;
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE (user_id = ? OR (user_id IS NULL AND (role_target = ? OR target_role = ?))) AND is_read = 0`,
+          uid,
+          role,
+          role
+        );
+      }
+      res.json({ ok: true });
     })
   );
 }

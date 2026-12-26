@@ -247,6 +247,32 @@ export function broadcastNotificationToUser(userId: number, notification: unknow
   }
 }
 
+export function broadcastNotificationToRoles(
+  roles: Array<'team' | 'sheikh' | 'teacher' | 'student'>,
+  notification: unknown
+): void {
+  const roleSet = new Set(roles);
+  const data = JSON.stringify({ type: 'notification:new', payload: notification });
+  for (const c of clients) {
+    if (c.ws.readyState !== WebSocket.OPEN) continue;
+    const clientRole = normalizeWsRole(c.kind, c.role);
+    if (roleSet.has(clientRole)) {
+      c.ws.send(data);
+    }
+  }
+}
+
+export function broadcastAbsenceExcuseEvent(payload: unknown): void {
+  const data = JSON.stringify({ type: 'absence_excuse:new', payload });
+  for (const c of clients) {
+    if (c.ws.readyState !== WebSocket.OPEN) continue;
+    const clientRole = normalizeWsRole(c.kind, c.role);
+    if (clientRole === 'team' || clientRole === 'sheikh') {
+      c.ws.send(data);
+    }
+  }
+}
+
 export function broadcastCommunityEvent(eventType: string, payload: unknown): void {
   const data = JSON.stringify({ type: eventType, payload });
   for (const c of clients) {

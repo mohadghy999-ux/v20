@@ -208,6 +208,38 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
     void loadStatus(true);
   }, [loadStatus]);
 
+  const [webhookInfo, setWebhookInfo] = useState<{ callbackUrl: string; verifyToken: string } | null>(null);
+  const [copiedWebhookField, setCopiedWebhookField] = useState<'url' | 'token' | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<{ callbackUrl: string; verifyToken: string }>('/api/admin/whatsapp/webhook-info')
+      .then((res) => {
+        if (active && res?.callbackUrl) setWebhookInfo(res);
+      })
+      .catch(() => {
+        if (active && typeof window !== 'undefined') {
+          setWebhookInfo({
+            callbackUrl: `${window.location.origin}/api/whatsapp/webhook`,
+            verifyToken: 'omara_meta_verify_2026',
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleCopyWebhookField = async (field: 'url' | 'token', value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedWebhookField(field);
+      window.setTimeout(() => setCopiedWebhookField(null), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const effectiveServerUrl = useMemo(
     () => whatsappServerUrl.trim() || statusData?.settings.effective_server_url || '',
     [whatsappServerUrl, statusData?.settings.effective_server_url]
@@ -864,6 +896,93 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
           {error}
         </div>
       )}
+
+      {/* Official Meta WhatsApp Cloud API Webhook Configuration Card */}
+      <div className="rounded-3xl border border-sky-200 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(14,165,233,0.12)] space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-50 text-sky-700 border border-sky-200">
+            <Link2 className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-base font-extrabold text-slate-900">
+              ربط استقبال ردود أولياء الأمور (Meta WhatsApp Cloud API Webhook)
+            </h3>
+            <p className="text-xs text-slate-600 mt-1">
+              انسخ الرابط ورمز التحقق التاليين وضعهما داخل لوحة مطوري Meta (WhatsApp → Configuration → Webhook) واشترك في حقل <span className="font-mono-num font-bold">messages</span> لتصل ردود أولياء الأمور مباشرة إلى صفحة «أعذار الغياب».
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-800">Webhook Callback URL</span>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopyWebhookField(
+                    'url',
+                    webhookInfo?.callbackUrl || `${window.location.origin}/api/whatsapp/webhook`
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-sky-700 cursor-pointer"
+              >
+                {copiedWebhookField === 'url' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    تم النسخ
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    نسخ الرابط
+                  </>
+                )}
+              </button>
+            </div>
+            <div
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-num text-slate-800 break-all select-all"
+              dir="ltr"
+            >
+              {webhookInfo?.callbackUrl ||
+                (typeof window !== 'undefined'
+                  ? `${window.location.origin}/api/whatsapp/webhook`
+                  : '/api/whatsapp/webhook')}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-800">Verify Token</span>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopyWebhookField('token', webhookInfo?.verifyToken || 'omara_meta_verify_2026')
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+              >
+                {copiedWebhookField === 'token' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    تم النسخ
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    نسخ الرمز
+                  </>
+                )}
+              </button>
+            </div>
+            <div
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-num text-slate-800 break-all select-all"
+              dir="ltr"
+            >
+              {webhookInfo?.verifyToken || 'omara_meta_verify_2026'}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Integrated Native WhatsApp Connection & Phone Pairing Card */}
       <div className="rounded-3xl border border-emerald-200 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(16,185,129,0.1)] space-y-5">
@@ -1979,6 +2098,8 @@ export const TelegramReportsPanel: React.FC<TelegramReportsPanelProps> = ({
                         <span className="font-bold text-slate-900">
                           {log.job_type === 'whatsapp_daily_absence_group'
                             ? 'غياب يومي (جروب الواتساب)'
+                            : log.job_type === 'whatsapp_absence_alert'
+                            ? 'تنبيه غياب فوري (واتساب)'
                             : log.job_type === 'whatsapp_weekly_parent_report'
                             ? 'تقارير أسبوعية لأولياء الأمور (واتساب)'
                             : log.job_type === 'whatsapp_ai_parent_message'

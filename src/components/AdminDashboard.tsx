@@ -30,6 +30,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageSquareText,
   Mic,
   Plus,
   RefreshCw,
@@ -79,6 +80,7 @@ import { ChangePasswordCard } from './ChangePasswordCard';
 import { useLiveCast } from '../hooks/useLiveCast';
 import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
+import { NotificationCenter } from './NotificationCenter';
 import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
   FATHER_PHONE_LABEL,
@@ -109,6 +111,9 @@ const AccountSwitcherModal = lazy(() =>
 );
 const TelegramReportsPanel = lazy(() =>
   import('./TelegramReportsPanel').then((m) => ({ default: m.TelegramReportsPanel }))
+);
+const AbsenceExcusesPanel = lazy(() =>
+  import('./AbsenceExcusesPanel').then((m) => ({ default: m.AbsenceExcusesPanel }))
 );
 
 function getClientAcademyDateCairo(): string {
@@ -181,6 +186,7 @@ type AdminSection =
   | 'rewards'
   | 'points'
   | 'attendance'
+  | 'excuses'
   | 'support'
   | 'registration'
   | 'groups'
@@ -205,6 +211,7 @@ const VALID_ADMIN_SECTIONS = new Set<AdminSection>([
   'rewards',
   'points',
   'attendance',
+  'excuses',
   'support',
   'registration',
   'groups',
@@ -230,6 +237,7 @@ const ADMIN_SECTION_LABELS: Record<AdminSection, string> = {
   rewards: 'الجوائز والمكافآت',
   points: 'إدارة النقاط',
   attendance: 'إدارة الحضور والغياب',
+  excuses: 'أعذار الغياب',
   support: 'محادثات دعم الطلاب',
   registration: 'إدارة التسجيل',
   groups: 'إدارة الحلقات والتسميع',
@@ -486,6 +494,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [maintenanceToggling, setMaintenanceToggling] = useState(false);
   const [showTourVideo, setShowTourVideo] = useState(false);
   const [showSwitcher, setShowSwitcher] = useState(false);
+  const [unreadExcusesCount, setUnreadExcusesCount] = useState(0);
   const [telegramStatus, setTelegramStatus] = useState<WhatsappBridgeStatusPayload | null>(null);
   const [sendingTelegramStudentId, setSendingTelegramStudentId] = useState<number | null>(null);
   const [sendingTelegramDailyAbsence, setSendingTelegramDailyAbsence] = useState(false);
@@ -873,6 +882,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       void loadTelegramStatus();
     }
   }, [isTeacher, section, loadTelegramStatus]);
+
+  useEffect(() => {
+    if (isTeacher) return;
+    let active = true;
+    const loadExcusesBadge = async () => {
+      try {
+        const res = await apiRequest<{ unreadCount: number }>('/api/admin/absence-excuses');
+        if (active && typeof res.unreadCount === 'number') {
+          setUnreadExcusesCount(res.unreadCount);
+        }
+      } catch {
+        // Ignore transient polling errors
+      }
+    };
+    void loadExcusesBadge();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadExcusesBadge();
+    }, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isTeacher, realtimeTick]);
 
   // Periodically tick due scheduled Telegram/auto-absence jobs while staff/admin dashboard is open
   useEffect(() => {
@@ -1984,6 +2017,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'rewards', label: isTeacher ? 'الجوائز والفائزون' : 'الجوائز والمكافآت', icon: <Gift className="h-4 w-4" /> },
     { id: 'points', label: 'إدارة النقاط', icon: <Award className="h-4 w-4" /> },
     { id: 'attendance', label: 'إدارة الحضور والغياب', icon: <CalendarCheck className="h-4 w-4" /> },
+    ...(isTeacher
+      ? []
+      : [
+          {
+            id: 'excuses' as AdminSection,
+            label: unreadExcusesCount > 0 ? `أعذار الغياب (${unreadExcusesCount})` : 'أعذار الغياب',
+            icon: <MessageSquareText className="h-4 w-4" />,
+          },
+        ]),
     ...(isTeacher ? [] : [{ id: 'support' as AdminSection, label: 'محادثات دعم الطلاب', icon: <LifeBuoy className="h-4 w-4" /> }]),
     { id: 'ai_management', label: 'إدارة المساعد الذكي', icon: <Bot className="h-4 w-4" /> },
     ...(isTeacher ? [] : [{ id: 'telegram_reports' as AdminSection, label: 'الربط والتقارير', icon: <Send className="h-4 w-4" /> }]),
@@ -2059,14 +2101,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span className="sm:hidden">فيديو الشرح</span>
             </button>
             <PWAInstallButton />
+            <NotificationCenter
+              session={session}
+              isPrimary
+              realtimeTick={realtimeTick}
+              onNavigate={(link) => {
+                if (link === 'excuses' && !isTeacher) {
+                  setSection('excuses');
+                  setMobileMenuOpen(false);
+                } else if (VALID_ADMIN_SECTIONS.has(link as AdminSection)) {
+                  if (link === 'telegram_reports' && isTeacher) return;
+                  setSection(link as AdminSection);
+                  setMobileMenuOpen(false);
+                }
+              }}
+            />
             {!isTeacher && (
               <button
                 type="button"
                 onClick={() => setShowNotifModal(true)}
-                className="el-btn-press relative rounded-full border border-slate-200/80 bg-white p-2 text-amber-500 shadow-xs hover:bg-amber-50 cursor-pointer"
-                title="إرسال إشعار"
+                className="el-btn-press relative rounded-full border border-slate-200/80 bg-white p-2 text-amber-600 shadow-xs hover:bg-amber-50 cursor-pointer"
+                title="إرسال إشعار للطلاب أو المعلمين"
               >
-                <Bell className="h-4 w-4" />
+                <Megaphone className="h-4 w-4" />
               </button>
             )}
             <span className="hidden md:inline text-xs font-bold text-slate-600">
@@ -6050,6 +6107,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                   <ChangePasswordCard onSuccess={(msg) => showSuccess(msg)} />
                 </div>
+              )}
+
+              {/* ABSENCE EXCUSES (META WHATSAPP CLOUD API REPLIES) */}
+              {section === 'excuses' && !isTeacher && (
+                <Suspense fallback={<div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">جاري تحميل أعذار الغياب...</div>}>
+                  <AbsenceExcusesPanel
+                    realtimeTick={realtimeTick}
+                    onUnreadChange={setUnreadExcusesCount}
+                  />
+                </Suspense>
               )}
 
               {/* TELEGRAM BOT LINKING & AUTOMATED REPORTS */}

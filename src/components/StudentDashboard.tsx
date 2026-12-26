@@ -49,6 +49,7 @@ import { ChangePasswordCard } from './ChangePasswordCard';
 import { useLiveCast } from '../hooks/useLiveCast';
 import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
+import { NotificationCenter } from './NotificationCenter';
 import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
   FATHER_PHONE_LABEL,
@@ -490,7 +491,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   };
 
   const isImpersonated = Boolean(session.impersonation);
-  const unreadNotifs = data?.notifications.filter((n) => !n.is_read).length || 0;
+  const [liveUnreadNotifs, setLiveUnreadNotifs] = useState<number | null>(null);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const sync = () => setIsDesktopViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const unreadNotifs = liveUnreadNotifs ?? (data?.notifications.filter((n) => !n.is_read).length || 0);
   const pendingWirds = (data?.wirds || []).filter((w) => w.status === 'pending');
 
   const navItems: Array<{
@@ -634,6 +646,17 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               pipError={floatingPiP.pipError}
               onToggleEnabled={liveCast.toggleEnabled}
               onTogglePiP={floatingPiP.togglePiP}
+            />
+            <NotificationCenter
+              session={session}
+              isPrimary={!isDesktopViewport}
+              realtimeTick={realtimeTick}
+              onUnreadChange={setLiveUnreadNotifs}
+              onNavigate={(link) => {
+                if (link === 'support') setActiveTab('support');
+                else setActiveTab('notifications');
+                setMobileMenuOpen(false);
+              }}
             />
             <button
               type="button"
@@ -838,6 +861,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 pipError={floatingPiP.pipError}
                 onToggleEnabled={liveCast.toggleEnabled}
                 onTogglePiP={floatingPiP.togglePiP}
+              />
+              <NotificationCenter
+                session={session}
+                isPrimary={isDesktopViewport}
+                realtimeTick={realtimeTick}
+                onUnreadChange={setLiveUnreadNotifs}
+                onNavigate={(link) => {
+                  if (link === 'support') setActiveTab('support');
+                  else setActiveTab('notifications');
+                }}
               />
               <TopBarClock />
             </div>

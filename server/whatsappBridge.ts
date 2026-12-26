@@ -1454,6 +1454,172 @@ export function triggerParentWelcomeMessageIfNeeded(studentId: number): void {
   });
 }
 
+const ARABIC_WEEKDAY_NAMES = [
+  'الأحد',
+  'الإثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+  'السبت',
+] as const;
+
+export function getArabicDayName(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (m) {
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+    return ARABIC_WEEKDAY_NAMES[dt.getUTCDay()] || 'اليوم';
+  }
+  const now = new Date();
+  const formatted = new Intl.DateTimeFormat('ar-EG', {
+    timeZone: 'Africa/Cairo',
+    weekday: 'long',
+  }).format(now);
+  return formatted || 'اليوم';
+}
+
+export function buildParentAbsenceAlertMessage(studentName: string, absenceDate: string): string {
+  const safeName = String(studentName || 'الطالب').trim() || 'الطالب';
+  const dayName = getArabicDayName(absenceDate);
+  return [
+    'السلام عليكم ورحمة الله وبركاته 🌿',
+    '*منصة الشيخ عمارة السعدني رحمه الله* 📖',
+    '',
+    `نحيطكم علماً بأن الطالب/ة: *${safeName}*`,
+    `قد تغيّب عن حلقة اليوم *${dayName}* الموافق *${absenceDate}*.`,
+    '',
+    'نرجو منكم الرد على هذه الرسالة وكتابة سبب الغياب للاطلاع عليه من قِبل الشيخ وفريق العمل.',
+    '',
+    'جزاكم الله خيراً على متابعتكم واهتمامكم 🤲',
+  ].join('\n');
+}
+
+const absenceAlertInFlight = new Set<string>();
+
+export async function sendInstantAbsenceWhatsapp(
+  studentId: number,
+  absenceDate: string
+): Promise<{ sent: boolean; skippedReason?: string; error?: string }> {
+  const id = Number(studentId);
+  const dateStr = String(absenceDate || '').trim();
+  if (!Number.isInteger(id) || id <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return { sent: false, skippedReason: 'بيانات الطالب أو التاريخ غير صالحة.' };
+  }
+
+  const key = `${id}:${dateStr}`;
+  if (absenceAlertInFlight.has(key)) {
+    return { sent: false, skippedReason: 'جاري إرسال تنبيه الغياب بالفعل.' };
+  }
+  absenceAlertInFlight.add(key);
+
+  let claimed = false;
+  try {
+    const existing = await db.get<{ student_id: number }>(
+      `SELECT student_id FROM absence_whatsapp_alerts WHERE student_id = ? AND absence_date = ?`,
+      id,
+      dateStr
+    );
+    if (existing) {
+      return { sent: false, skippedReason: 'تم إرسال تنبيه الغياب لهذا الطالب اليوم مسبقاً.' };
+    }
+
+    const student = await db.get<{
+      id: number;
+      role: string;
+      full_name: string;
+      phone: string | null;
+      mother_phone: string | null;
+      parent_whatsapp: string | null;
+    }>(
+      `SELECT id, role, full_name, phone, mother_phone, parent_whatsapp FROM users WHERE id = ?`,
+      id
+    );
+    if (!student || student.role !== 'student') {
+      return { sent: false, skippedReason: 'الطالب غير موجود.' };
+    }
+
+    const parentPhones = getAllParentPhones(student);
+    if (parentPhones.length === 0) {
+      return { sent: false, skippedReason: NO_VALID_PARENT_PHONES_MESSAGE };
+    }
+
+    const settings = await getMessagingSettings();
+    const serverUrl = getEffectiveWhatsappServerUrl(settings);
+    if (!serverUrl) {
+      return { sent: false, skippedReason: 'لم يتم ضبط رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) بعد.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    try {
+      await db.run(
+        `INSERT INTO absence_whatsapp_alerts (student_id, absence_date, sent_at) VALUES (?, ?, ?)`,
+        id,
+        dateStr,
+        nowIso
+      );
+      claimed = true;
+    } catch {
+      return { sent: false, skippedReason: 'تم إرسال تنبيه الغياب لهذا الطالب اليوم مسبقاً.' };
+    }
+
+    const messageText = buildParentAbsenceAlertMessage(student.full_name, dateStr);
+    const sendRes = await sendWhatsappBulkParents({
+      reports: parentPhones.map((phone) => ({ phone, message: messageText })),
+      actorLabel: 'تنبيه غياب تلقائي',
+      jobType: 'whatsapp_absence_alert',
+      recipientLabel: `تنبيه غياب: ${student.full_name} (${dateStr})`,
+    });
+
+    if (!sendRes.ok || sendRes.sentCount === 0) {
+      await db
+        .run(
+          `DELETE FROM absence_whatsapp_alerts WHERE student_id = ? AND absence_date = ?`,
+          id,
+          dateStr
+        )
+        .catch(() => undefined);
+      return {
+        sent: false,
+        error: sendRes.error || sendRes.errors[0]?.reason || 'تعذر إرسال تنبيه الغياب عبر واتساب.',
+      };
+    }
+
+    return { sent: true };
+  } catch (err) {
+    if (claimed) {
+      await db
+        .run(
+          `DELETE FROM absence_whatsapp_alerts WHERE student_id = ? AND absence_date = ?`,
+          id,
+          dateStr
+        )
+        .catch(() => undefined);
+    }
+    return {
+      sent: false,
+      error: err instanceof Error ? err.message : 'تعذر إرسال تنبيه الغياب.',
+    };
+  } finally {
+    absenceAlertInFlight.delete(key);
+  }
+}
+
+export function triggerInstantAbsenceWhatsappInBackground(
+  studentId: number,
+  absenceDate: string
+): void {
+  setImmediate(() => {
+    void sendInstantAbsenceWhatsapp(studentId, absenceDate).catch((err) => {
+      void logTechnical(
+        'warn',
+        'whatsapp_absence_alert',
+        'تعذر إرسال تنبيه الغياب الفوري لولي الأمر',
+        err instanceof Error ? err.message : String(err)
+      ).catch(() => undefined);
+    });
+  });
+}
+
 export async function sendWhatsappWeeklyReportsToParents(options?: {
   force?: boolean;
   onlyStudentId?: number;
