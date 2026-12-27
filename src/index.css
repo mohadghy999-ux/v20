@@ -3,9 +3,9 @@
 
 @layer base {
   :root {
-    --font-sans: 'IBM Plex Sans Arabic', system-ui, sans-serif;
-    --font-display: 'Tajawal', 'IBM Plex Sans Arabic', system-ui, sans-serif;
-    --font-mono: 'IBM Plex Mono', 'IBM Plex Sans Arabic', monospace;
+    --font-sans: 'Readex Pro', system-ui, sans-serif;
+    --font-display: 'Baloo Bhaijaan 2', 'Readex Pro', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', 'Readex Pro', monospace;
   }
 
   *, *::before, *::after {
@@ -131,8 +131,36 @@
   }
 }
 
-.animate-fade-slide-up {
-  animation: fadeSlideUp 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+@keyframes wigglePlayful {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  20% {
+    transform: rotate(-8deg);
+  }
+  40% {
+    transform: rotate(8deg);
+  }
+  60% {
+    transform: rotate(-5deg);
+  }
+  80% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes bounceGentle {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+.animate-fade-slide-up,
+.animate-fade-up {
+  animation: fadeSlideUp 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-pop-in {
@@ -141,6 +169,16 @@
 
 .animate-float-slow {
   animation: floatSlow 4.2s ease-in-out infinite;
+}
+
+.animate-wiggle {
+  display: inline-flex;
+  transform-origin: center;
+  animation: wigglePlayful 2.6s ease-in-out infinite;
+}
+
+.animate-bounce-gentle {
+  animation: bounceGentle 2.8s ease-in-out infinite;
 }
 
 .animate-hanging-sway {
@@ -226,8 +264,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-slide-up,
+  .animate-fade-up,
   .animate-pop-in,
   .animate-float-slow,
+  .animate-wiggle,
+  .animate-bounce-gentle,
   .animate-hanging-sway,
   .animate-soft-glow,
   .el-milestone-node,

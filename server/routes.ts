@@ -27,7 +27,7 @@ import {
   createNotification,
   getStudentPointsSummary,
   markStudentAttendance,
-  notifySheikhAndTeam,
+  notifyRoles,
   runAutoAbsenceJob,
 } from './pointsAndAttendance.ts';
 import {
@@ -38,7 +38,6 @@ import {
   roundToOneDecimal,
 } from './wirdScoring.ts';
 import {
-  broadcastAbsenceExcuseEvent,
   broadcastCommunityEvent,
   broadcastSupportEvent,
 } from './realtime.ts';
@@ -52,12 +51,14 @@ import {
   TourAudioError,
   askQuranAssistant,
   askQuranAssistantStream,
+  executeConfirmedWhatsappAction,
   generatePlatformTourScript,
   invalidateAiSettingsCache,
   synthesizeArabicSpeech,
   synthesizeArabicSpeechDetailed,
   synthesizeTourSceneAudio,
   transcribeArabicVoice,
+  type PendingWhatsappAction,
   type TourFocusRole,
 } from './ai.ts';
 import {
@@ -78,13 +79,10 @@ import {
 import {
   checkWhatsappConnectionStatus,
   fetchWhatsappGroups,
-  getArabicDayName,
-  getBestParentPhone,
   getEffectiveWhatsappGroupId,
   getEffectiveWhatsappServerUrl,
   getWhatsappStatusPayload,
   isValidWhatsappGroupId,
-  normalizeBridgeParentPhone,
   normalizeWhatsappServerUrl,
   requestWhatsappPairingCode,
   runScheduledWhatsappCron,
@@ -92,6 +90,7 @@ import {
   sendWhatsappGroupMessage,
   sendWhatsappWeeklyReportsToParents,
   testSendToWhatsappGroup,
+  triggerInstantWinnerWhatsappInBackground,
   triggerParentWelcomeMessageIfNeeded,
 } from './whatsappBridge.ts';
 import {
@@ -632,15 +631,20 @@ function validateAttachment(
 ): { fileName: string; mimeType: string; dataUrl: string; sizeBytes: number } | null {
   if (!att || typeof att !== 'object') return null;
   const a = att as Record<string, unknown>;
-  const fileName = typeof a.fileName === 'string' ? a.fileName.slice(0, 120) : 'screenshot.png';
-  const mimeType = typeof a.mimeType === 'string' ? a.mimeType : '';
-  const dataUrl = typeof a.dataUrl === 'string' ? a.dataUrl : '';
+  const fileName = typeof a.fileName === 'string' && a.fileName.trim() ? a.fileName.trim().slice(0, 120) : 'screenshot.png';
+  const rawMime = typeof a.mimeType === 'string' ? a.mimeType.trim().toLowerCase() : '';
+  const dataUrl = typeof a.dataUrl === 'string' ? a.dataUrl.trim() : '';
   const allowedMimes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
-  if (!allowedMimes.includes(mimeType)) return null;
-  if (!dataUrl.startsWith(`data:${mimeType};base64,`)) return null;
+  const headerMatch = /^data:([^;]+);base64,/i.exec(dataUrl);
+  if (!headerMatch) return null;
+  const dataMime = headerMatch[1].trim().toLowerCase();
+  const effectiveMime = dataMime === 'image/jpg' ? 'image/jpeg' : dataMime;
+  const normInputMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  if (!allowedMimes.includes(effectiveMime)) return null;
+  if (normInputMime && normInputMime !== effectiveMime) return null;
   const sizeBytes = Math.floor((dataUrl.length * 3) / 4);
   if (sizeBytes > 3 * 1024 * 1024) return null;
-  return { fileName, mimeType, dataUrl, sizeBytes };
+  return { fileName, mimeType: effectiveMime, dataUrl, sizeBytes };
 }
 
 function validateImageDataUrl(raw: unknown): string | null {
@@ -2893,7 +2897,8 @@ export function registerRoutes(app: Express): void {
         );
         const convId = Number(convInfo.lastInsertRowid);
 
-        const senderRole = auth.role === 'student' ? 'student' : 'team';
+        const senderRole = auth.role === 'student' ? 'student' : auth.role === 'sheikh' ? 'sheikh' : 'team';
+        const safeSenderLabel = (typeof auth.label === 'string' && auth.label.trim()) ? auth.label.trim() : (senderRole === 'student' ? 'طالب' : senderRole === 'sheikh' ? 'الشيخ المالك' : 'فريق الدعم');
         const msgInfo = await tx.run(
           `INSERT INTO student_support_messages (
             conversation_id, sender_role, sender_user_id, sender_label, body,
@@ -2902,7 +2907,7 @@ export function registerRoutes(app: Express): void {
           convId,
           senderRole,
           auth.userId ?? null,
-          auth.label,
+          safeSenderLabel,
           message.trim(),
           senderRole === 'student' ? 1 : 0,
           senderRole === 'student' ? 0 : 1,
@@ -2923,13 +2928,33 @@ export function registerRoutes(app: Express): void {
           );
         }
 
-        return { convId, msgId };
+        return { convId, msgId, senderRole, safeSenderLabel };
       });
 
       broadcastSupportEvent(studentId, 'support:conversation_created', {
         conversationId: result.convId,
         studentId,
       });
+
+      if (result.senderRole === 'student') {
+        void notifyRoles({
+          roles: ['sheikh', 'team'],
+          title: `تذكرة دعم جديدة من ${result.safeSenderLabel}`,
+          body: subject.trim().slice(0, 120),
+          type: 'info',
+          link: 'support',
+        }).catch(() => undefined);
+      } else {
+        void createNotification({
+          userId: studentId,
+          targetRole: 'student',
+          roleTarget: 'student',
+          title: 'رسالة جديدة من فريق دعم المنصة',
+          body: subject.trim().slice(0, 120),
+          type: 'info',
+          link: 'support',
+        }).catch(() => undefined);
+      }
 
       res.status(201).json({ conversationId: result.convId, messageId: result.msgId });
     })
@@ -2946,6 +2971,10 @@ export function registerRoutes(app: Express): void {
       }
 
       const convId = Number(req.params.id);
+      if (!Number.isInteger(convId) || convId <= 0) {
+        res.status(400).json({ error: 'معرف المحادثة غير صالح.' });
+        return;
+      }
       const conv = await db.get<Record<string, unknown> & { student_id: number }>(
         `SELECT c.*, u.full_name as student_name, u.student_code, u.username as student_username
          FROM student_support_conversations c
@@ -3024,6 +3053,10 @@ export function registerRoutes(app: Express): void {
       }
 
       const convId = Number(req.params.id);
+      if (!Number.isInteger(convId) || convId <= 0) {
+        res.status(400).json({ error: 'معرف المحادثة غير صالح.' });
+        return;
+      }
       const conv = await db.get<{ id: number; student_id: number; status: string }>(
         'SELECT * FROM student_support_conversations WHERE id = ?',
         convId
@@ -3043,14 +3076,22 @@ export function registerRoutes(app: Express): void {
       const validAtts = Array.isArray(attachments)
         ? attachments.map(validateAttachment).filter((x): x is NonNullable<typeof x> => x !== null)
         : [];
+      const cleanBody = typeof body === 'string' ? body.trim() : '';
 
-      if ((typeof body !== 'string' || body.trim().length === 0) && validAtts.length === 0) {
+      if (!cleanBody && validAtts.length === 0) {
         res.status(400).json({ error: 'يرجى كتابة رسالة أو إرفاق صورة.' });
         return;
       }
 
       const now = new Date().toISOString();
       const senderRole = auth.role === 'student' ? 'student' : auth.role === 'sheikh' ? 'sheikh' : 'team';
+      const safeSenderLabel = (typeof auth.label === 'string' && auth.label.trim())
+        ? auth.label.trim()
+        : senderRole === 'student'
+        ? 'طالب'
+        : senderRole === 'sheikh'
+        ? 'الشيخ المالك'
+        : 'فريق الدعم';
 
       const inserted = await db.transaction(async (tx) => {
         const msgInfo = await tx.run(
@@ -3061,8 +3102,8 @@ export function registerRoutes(app: Express): void {
           convId,
           senderRole,
           auth.userId ?? null,
-          auth.label,
-          typeof body === 'string' ? body.trim() : '',
+          safeSenderLabel,
+          cleanBody,
           senderRole === 'student' ? 1 : 0,
           senderRole === 'student' ? 0 : 1,
           now
@@ -3096,8 +3137,8 @@ export function registerRoutes(app: Express): void {
           conversation_id: convId,
           sender_role: senderRole,
           sender_user_id: auth.userId ?? null,
-          sender_label: auth.label,
-          body: typeof body === 'string' ? body.trim() : '',
+          sender_label: safeSenderLabel,
+          body: cleanBody,
           is_read_by_student: senderRole === 'student' ? 1 : 0,
           is_read_by_team: senderRole === 'student' ? 0 : 1,
           created_at: now,
@@ -3108,12 +3149,23 @@ export function registerRoutes(app: Express): void {
       broadcastSupportEvent(conv.student_id, 'support:message', inserted);
 
       if (senderRole !== 'student') {
-        await createNotification({
+        void createNotification({
           userId: conv.student_id,
+          targetRole: 'student',
+          roleTarget: 'student',
           title: 'رد جديد من فريق دعم المنصة',
-          body: `تم إرسال رد جديد في تذكرة الدعم #${convId}.`,
+          body: cleanBody ? cleanBody.slice(0, 120) : `تم إرسال رد جديد في تذكرة الدعم #${convId}.`,
           type: 'info',
-        });
+          link: 'support',
+        }).catch(() => undefined);
+      } else {
+        void notifyRoles({
+          roles: ['sheikh', 'team'],
+          title: `رسالة دعم جديدة من ${safeSenderLabel}`,
+          body: cleanBody ? cleanBody.slice(0, 120) : `مرفق جديد في تذكرة الدعم #${convId}.`,
+          type: 'info',
+          link: 'support',
+        }).catch(() => undefined);
       }
 
       res.status(201).json({ message: inserted });
@@ -4552,11 +4604,20 @@ export function registerRoutes(app: Express): void {
         await createNotification({
           userId: st.id,
           targetRole: 'student',
+          roleTarget: 'student',
           title: `🎁 تحدي جوائز جديد: ${draft.title}`,
           body: `بدأ تحدي جوائز جديد الآن! ادخل صفحة المكافآت والجوائز وشارك بفرصك قبل انتهاء المدة.`,
           type: 'success',
+          link: 'rewards',
         }).catch(() => undefined);
       }
+      await notifyRoles({
+        roles: ['sheikh', 'team', 'teacher'],
+        title: `🎁 بدأ تحدٍ جديد: ${draft.title}`,
+        body: `تم نشر التحدي للطلاب (${Number(prizeCountRow?.c || 0)} جوائز).`,
+        type: 'success',
+        link: 'rewards',
+      }).catch(() => undefined);
 
       await logAudit({
         actorType: req.auth!.role,
@@ -4786,6 +4847,13 @@ export function registerRoutes(app: Express): void {
             targetChallenge.id
           );
         }
+        void notifyRoles({
+          roles: ['sheikh', 'team', 'student'],
+          title: `انتهى التحدي: ${targetChallenge?.title || 'تحدي الجوائز'}`,
+          body: 'انتهى وقت التحدي وتم إجراء السحب التلقائي وبانتظار إعلان الفائزين.',
+          type: 'info',
+          link: 'rewards',
+        }).catch(() => undefined);
       } else if (targetChallenge && targetChallenge.status === 'ended') {
         await db.run(
           `UPDATE reward_challenges
@@ -5066,15 +5134,31 @@ export function registerRoutes(app: Express): void {
         throw err;
       }
 
+      const rewardMeta =
+        status === 'approved'
+          ? await db.get<{ title: string }>('SELECT title FROM rewards WHERE id = ?', rr.reward_id)
+          : null;
+
       await createNotification({
         userId: rr.student_id,
+        targetRole: 'student',
+        roleTarget: 'student',
         title: status === 'approved' ? 'تمت الموافقة على طلب المكافأة' : 'تحديث بخصوص طلب المكافأة',
         body:
           status === 'approved'
-            ? `تم اعتماد طلبك وخصم ${rr.points_cost} نقطة من رصيد نقاط الجوائز فقط (نقاط الليدر بورد الخاصة بك لم تتأثر).`
+            ? `تم اعتماد طلبك (${rewardMeta?.title || 'مكافأة'}) وخصم ${rr.points_cost} نقطة من رصيد نقاط الجوائز فقط (نقاط الليدر بورد الخاصة بك لم تتأثر).`
             : `لم يتم اعتماد طلب المكافأة.${adminNote ? ` الملاحظة: ${adminNote}` : ''}`,
         type: status === 'approved' ? 'success' : 'warning',
-      });
+        link: 'rewards',
+      }).catch(() => undefined);
+
+      if (status === 'approved') {
+        triggerInstantWinnerWhatsappInBackground(
+          rr.student_id,
+          rewardMeta?.title || 'مكافأة مميزة',
+          `reward_approved:${reqId}`
+        );
+      }
 
       broadcastCommunityEvent('platform:data_changed', { reason: 'reward_decision', studentId: rr.student_id });
       res.json({ ok: true });
@@ -5399,12 +5483,142 @@ export function registerRoutes(app: Express): void {
     })
   );
 
+  app.get(
+    '/api/notifications',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const auth = req.auth!;
+      const role = auth.role;
+      const limit = Math.min(80, Math.max(10, Number(req.query.limit) || 40));
+
+      let rows: Array<Record<string, unknown>> = [];
+      let unreadRow: { c: number } | undefined;
+
+      if (auth.userId) {
+        rows = await db.all<Record<string, unknown>>(
+          `SELECT id, user_id, target_role, role_target, title, body, type, link, is_read, created_at
+           FROM notifications
+           WHERE user_id = ?
+              OR (user_id IS NULL AND (role_target = ? OR target_role = ?))
+           ORDER BY id DESC
+           LIMIT ?`,
+          auth.userId,
+          role,
+          role,
+          limit
+        );
+        unreadRow = await db.get<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM notifications
+           WHERE is_read = 0 AND (
+             user_id = ?
+             OR (user_id IS NULL AND (role_target = ? OR target_role = ?))
+           )`,
+          auth.userId,
+          role,
+          role
+        );
+      } else {
+        rows = await db.all<Record<string, unknown>>(
+          `SELECT id, user_id, target_role, role_target, title, body, type, link, is_read, created_at
+           FROM notifications
+           WHERE user_id IS NULL AND (role_target = ? OR target_role = ?)
+           ORDER BY id DESC
+           LIMIT ?`,
+          role,
+          role,
+          limit
+        );
+        unreadRow = await db.get<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM notifications
+           WHERE is_read = 0 AND user_id IS NULL AND (role_target = ? OR target_role = ?)`,
+          role,
+          role
+        );
+      }
+
+      res.json({
+        notifications: rows,
+        unreadCount: Number(unreadRow?.c || 0),
+      });
+    })
+  );
+
+  app.post(
+    '/api/notifications/:id/read',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const auth = req.auth!;
+      const notifId = Number(req.params.id);
+      if (!Number.isInteger(notifId) || notifId <= 0) {
+        res.status(400).json({ error: 'معرف الإشعار غير صالح.' });
+        return;
+      }
+      if (auth.userId) {
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE id = ? AND (user_id = ? OR (user_id IS NULL AND (role_target = ? OR target_role = ?)))`,
+          notifId,
+          auth.userId,
+          auth.role,
+          auth.role
+        );
+      } else {
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE id = ? AND user_id IS NULL AND (role_target = ? OR target_role = ?)`,
+          notifId,
+          auth.role,
+          auth.role
+        );
+      }
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/notifications/read-all',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const auth = req.auth!;
+      if (auth.userId) {
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE user_id = ? OR (user_id IS NULL AND (role_target = ? OR target_role = ?))`,
+          auth.userId,
+          auth.role,
+          auth.role
+        );
+      } else {
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE user_id IS NULL AND (role_target = ? OR target_role = ?)`,
+          auth.role,
+          auth.role
+        );
+      }
+      res.json({ ok: true });
+    })
+  );
+
   app.post(
     '/api/admin/notifications/read-all',
     authenticate,
     ah(async (req: AuthenticatedRequest, res) => {
       if (req.auth?.userId) {
-        await db.run('UPDATE notifications SET is_read = 1 WHERE user_id = ?', req.auth.userId);
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE user_id = ? OR (user_id IS NULL AND (role_target = ? OR target_role = ?))`,
+          req.auth.userId,
+          req.auth.role,
+          req.auth.role
+        );
+      } else if (req.auth?.role) {
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+           WHERE user_id IS NULL AND (role_target = ? OR target_role = ?)`,
+          req.auth.role,
+          req.auth.role
+        );
       }
       res.json({ ok: true });
     })
@@ -5690,6 +5904,7 @@ export function registerRoutes(app: Express): void {
           model: result.model,
           actionsExecuted: result.actionsExecuted || [],
           recitation: result.recitation || null,
+          pendingWhatsapp: result.pendingWhatsapp || null,
         });
       } catch (err) {
         if (!clientClosed) {
@@ -5768,12 +5983,55 @@ export function registerRoutes(app: Express): void {
           model: result.model,
           actionsExecuted: result.actionsExecuted,
           recitation: result.recitation || null,
+          pendingWhatsapp: result.pendingWhatsapp || null,
           audioBase64: null,
           audioMimeType: null,
         });
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'تعذر معالجة الرسالة الصوتية حالياً.',
+        });
+      }
+    })
+  );
+
+  app.post(
+    '/api/ai/confirm-whatsapp',
+    authenticate,
+    requireRoles('sheikh', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const body = (req.body || {}) as Partial<PendingWhatsappAction>;
+      const message = typeof body.message === 'string' ? body.message.trim() : '';
+      if (!message) {
+        res.status(400).json({ error: 'نص رسالة الواتساب فارغ.' });
+        return;
+      }
+      if (message.length > 3500) {
+        res.status(400).json({ error: 'نص الرسالة طويل جداً (الحد الأقصى 3500 حرف).' });
+        return;
+      }
+      const kind: 'parents' | 'group' = body.kind === 'group' ? 'group' : 'parents';
+      const action: PendingWhatsappAction = {
+        kind,
+        targetType: body.targetType,
+        studentIdentifier: body.studentIdentifier,
+        groupName: body.groupName,
+        targetLabel: typeof body.targetLabel === 'string' && body.targetLabel.trim() ? body.targetLabel.trim() : (kind === 'group' ? 'جروب الواتساب الرئيسي' : 'أولياء الأمور'),
+        recipientCount: Number(body.recipientCount || 1),
+        sharedFamilyPhonesCount: Number(body.sharedFamilyPhonesCount || 0),
+        message,
+      };
+      try {
+        const result = await executeConfirmedWhatsappAction(action, {
+          role: req.auth!.role === 'team' ? 'team' : 'sheikh',
+          userId: req.auth!.userId || req.auth!.teamSessionId,
+          label: req.auth!.label,
+        });
+        res.status(result.ok ? 200 : 502).json(result);
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          summary: err instanceof Error ? err.message : 'تعذر إرسال رسالة الواتساب.',
         });
       }
     })
@@ -6060,6 +6318,16 @@ export function registerRoutes(app: Express): void {
       };
 
       broadcastCommunityEvent('community:message', created);
+      const notifyTargetRoles = (['sheikh', 'team', 'teacher', 'student'] as const).filter(
+        (r) => r !== senderRole
+      );
+      void notifyRoles({
+        roles: [...notifyTargetRoles],
+        title: `رسالة جديدة في جروب المنصة من ${senderName}`,
+        body: cleanText ? cleanText.slice(0, 120) : 'أرسل صورة جديدة في جروب المنصة.',
+        type: 'info',
+        link: 'community',
+      }).catch(() => undefined);
       res.status(201).json({ message: created });
     })
   );
@@ -7885,396 +8153,6 @@ export function registerRoutes(app: Express): void {
     ah(async (req: AuthenticatedRequest, res) => {
       const result = await triggerLiveSyncEvent(req.auth!, req.body);
       res.json(result);
-    })
-  );
-
-  // ---------------------------------------------------------------------------
-  // OFFICIAL META WHATSAPP CLOUD API WEBHOOK (PARENT ABSENCE EXCUSES)
-  // ---------------------------------------------------------------------------
-  const getWhatsappVerifyToken = () =>
-    String(process.env.WHATSAPP_VERIFY_TOKEN || '').trim() || 'omara_meta_verify_2026';
-
-  const normalizeMetaSenderPhone = (raw: unknown): string => {
-    const digits = String(raw ?? '')
-      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
-      .replace(/\D/g, '');
-    if (!digits) return '';
-    // Convert Egyptian international 201xxxxxxxxx (or 00201xxxxxxxxx) to local 01xxxxxxxxx
-    if (/^00201[0125]\d{8}$/.test(digits)) {
-      return `0${digits.slice(4)}`;
-    }
-    if (/^201[0125]\d{8}$/.test(digits)) {
-      return `0${digits.slice(2)}`;
-    }
-    if (/^1[0125]\d{8}$/.test(digits)) {
-      return `0${digits}`;
-    }
-    return normalizeBridgeParentPhone(digits) || digits;
-  };
-
-  async function processMetaWhatsappWebhookPayload(body: unknown): Promise<void> {
-    if (!body || typeof body !== 'object') return;
-    const entries = Array.isArray((body as { entry?: unknown[] }).entry)
-      ? (body as { entry: Array<Record<string, unknown>> }).entry
-      : [];
-    if (entries.length === 0) return;
-
-    const todayDate = getAcademyDateString();
-    const todayDayName = getArabicDayName(todayDate);
-
-    // Preload active students once per webhook batch
-    const allStudents = await db.all<{
-      id: number;
-      full_name: string;
-      student_code: string | null;
-      group_id: number | null;
-      phone: string | null;
-      mother_phone: string | null;
-      parent_whatsapp: string | null;
-    }>(
-      `SELECT id, full_name, student_code, group_id, phone, mother_phone, parent_whatsapp
-       FROM users
-       WHERE role = 'student'
-       ORDER BY id ASC`
-    );
-
-    const absentTodayRows = await db.all<{ student_id: number }>(
-      `SELECT student_id FROM attendance_records WHERE attendance_date = ? AND status = 'absent'`,
-      todayDate
-    );
-    const absentTodaySet = new Set<number>(absentTodayRows.map((r) => Number(r.student_id)));
-
-    for (const entry of entries) {
-      const changes = Array.isArray(entry?.changes)
-        ? (entry.changes as Array<Record<string, unknown>>)
-        : [];
-      for (const change of changes) {
-        const value = change?.value as Record<string, unknown> | undefined;
-        const messages = Array.isArray(value?.messages)
-          ? (value.messages as Array<Record<string, unknown>>)
-          : [];
-        for (const msg of messages) {
-          const fromRaw = msg?.from;
-          const normalizedPhone = normalizeMetaSenderPhone(fromRaw);
-          if (!normalizedPhone) continue;
-
-          const textObj = msg?.text as { body?: unknown } | undefined;
-          const buttonObj = msg?.button as { text?: unknown } | undefined;
-          const interactiveObj = msg?.interactive as
-            | {
-                button_reply?: { title?: unknown };
-                list_reply?: { title?: unknown };
-              }
-            | undefined;
-
-          const excuseTextRaw =
-            typeof textObj?.body === 'string'
-              ? textObj.body
-              : typeof buttonObj?.text === 'string'
-              ? buttonObj.text
-              : typeof interactiveObj?.button_reply?.title === 'string'
-              ? interactiveObj.button_reply.title
-              : typeof interactiveObj?.list_reply?.title === 'string'
-              ? interactiveObj.list_reply.title
-              : '';
-
-          const excuseText = excuseTextRaw.trim().slice(0, 2000);
-          if (!excuseText) continue;
-
-          // Match sender phone against students' parent_phone / parent_whatsapp / mother_phone
-          const matchedFather: typeof allStudents = [];
-          const matchedMother: typeof allStudents = [];
-          for (const st of allStudents) {
-            const fatherPhone = getBestParentPhone({
-              phone: st.phone,
-              parent_whatsapp: st.parent_whatsapp,
-            });
-            const motherPhone = normalizeBridgeParentPhone(st.mother_phone);
-            if (fatherPhone && fatherPhone === normalizedPhone) {
-              matchedFather.push(st);
-            }
-            if (motherPhone && motherPhone === normalizedPhone) {
-              matchedMother.push(st);
-            }
-          }
-
-          const uniqueMatchedMap = new Map<number, (typeof allStudents)[number]>();
-          for (const s of [...matchedFather, ...matchedMother]) {
-            uniqueMatchedMap.set(s.id, s);
-          }
-          const matchedSiblings = Array.from(uniqueMatchedMap.values());
-          const parentRole: 'أب' | 'أم' =
-            matchedMother.length > 0 && matchedFather.length === 0 ? 'أم' : 'أب';
-
-          let linkedStudentId: number | null = null;
-          let linkedStudentName = `ولي أمر (${normalizedPhone})`;
-
-          if (matchedSiblings.length === 1) {
-            linkedStudentId = matchedSiblings[0].id;
-            linkedStudentName = matchedSiblings[0].full_name;
-          } else if (matchedSiblings.length > 1) {
-            const absentSiblings = matchedSiblings.filter((s) => absentTodaySet.has(s.id));
-            const chosen = absentSiblings.length > 0 ? absentSiblings : matchedSiblings;
-            linkedStudentId = chosen[0].id;
-            linkedStudentName = chosen.map((s) => s.full_name).join('، ');
-          }
-
-          const nowIso = new Date().toISOString();
-          const info = await db.run(
-            `INSERT INTO absence_excuses (
-              student_id, student_name, parent_phone, parent_role,
-              absence_day, absence_date, excuse_text, is_read, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-            linkedStudentId,
-            linkedStudentName,
-            normalizedPhone,
-            parentRole,
-            todayDayName,
-            todayDate,
-            excuseText,
-            nowIso
-          );
-
-          const insertedRow = {
-            id: info.lastInsertRowid,
-            student_id: linkedStudentId,
-            student_name: linkedStudentName,
-            parent_phone: normalizedPhone,
-            parent_role: parentRole,
-            absence_day: todayDayName,
-            absence_date: todayDate,
-            excuse_text: excuseText,
-            is_read: 0,
-            created_at: nowIso,
-          };
-
-          broadcastAbsenceExcuseEvent(insertedRow);
-          broadcastCommunityEvent('platform:data_changed', { reason: 'absence_excuse_received' });
-
-          await notifySheikhAndTeam({
-            title: `عذر غياب جديد (${parentRole}) — ${linkedStudentName}`,
-            body: excuseText.length > 120 ? `${excuseText.slice(0, 120)}...` : excuseText,
-            type: 'excuse',
-            link: 'excuses',
-          });
-        }
-      }
-    }
-  }
-
-  // GET /api/whatsapp/webhook — Meta verification challenge
-  app.get('/api/whatsapp/webhook', (req, res) => {
-    const mode = String(req.query['hub.mode'] || '');
-    const token = String(req.query['hub.verify_token'] || '');
-    const challenge = String(req.query['hub.challenge'] || '');
-    const expectedToken = getWhatsappVerifyToken();
-
-    const tokenBuf = Buffer.from(token);
-    const expectedBuf = Buffer.from(expectedToken);
-    const tokensMatch =
-      tokenBuf.length === expectedBuf.length &&
-      tokenBuf.length > 0 &&
-      crypto.timingSafeEqual(tokenBuf, expectedBuf);
-
-    if (mode === 'subscribe' && tokensMatch) {
-      res.status(200).type('text/plain').send(challenge);
-      return;
-    }
-    res.status(403).send('Forbidden');
-  });
-
-  // POST /api/whatsapp/webhook — Always return HTTP 200 immediately to Meta
-  app.post('/api/whatsapp/webhook', (req, res) => {
-    res.status(200).send('EVENT_RECEIVED');
-    const payload = req.body;
-    setImmediate(() => {
-      void processMetaWhatsappWebhookPayload(payload).catch((err) => {
-        void logTechnical(
-          'warn',
-          'whatsapp_webhook',
-          'تعذر معالجة رسالة واردة من Webhook الواتساب',
-          err instanceof Error ? err.message : String(err)
-        ).catch(() => undefined);
-      });
-    });
-  });
-
-  // Webhook info for easy copy-paste inside "التقارير والإتصالات"
-  app.get(
-    '/api/admin/whatsapp/webhook-info',
-    authenticate,
-    requireRoles('sheikh', 'team'),
-    ah(async (req, res) => {
-      const origin = getRequestOriginUrl(req) || `https://${req.get('host') || 'localhost'}`;
-      const callbackUrl = `${origin.replace(/^http:\/\//i, origin.includes('localhost') ? 'http://' : 'https://')}/api/whatsapp/webhook`;
-      res.json({
-        callbackUrl,
-        verifyToken: getWhatsappVerifyToken(),
-      });
-    })
-  );
-
-  // Absence Excuses Management (Sheikh & Team)
-  app.get(
-    '/api/admin/absence-excuses',
-    authenticate,
-    requireRoles('sheikh', 'team'),
-    ah(async (_req, res) => {
-      const excuses = await db.all<{
-        id: number;
-        student_id: number | null;
-        student_name: string;
-        student_code: string | null;
-        group_name: string | null;
-        parent_phone: string;
-        parent_role: string;
-        absence_day: string;
-        absence_date: string;
-        excuse_text: string;
-        is_read: number;
-        created_at: string;
-      }>(
-        `SELECT ae.id, ae.student_id, ae.student_name, u.student_code, g.name AS group_name,
-                ae.parent_phone, ae.parent_role, ae.absence_day, ae.absence_date,
-                ae.excuse_text, ae.is_read, ae.created_at
-         FROM absence_excuses ae
-         LEFT JOIN users u ON u.id = ae.student_id
-         LEFT JOIN groups g ON g.id = u.group_id
-         ORDER BY ae.created_at DESC, ae.id DESC
-         LIMIT 200`
-      );
-      const unreadCount = excuses.filter((e) => !e.is_read).length;
-      res.json({ excuses, unreadCount });
-    })
-  );
-
-  app.post(
-    '/api/admin/absence-excuses/:id/read',
-    authenticate,
-    requireRoles('sheikh', 'team'),
-    ah(async (req, res) => {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        res.status(400).json({ error: 'معرف العذر غير صالح.' });
-        return;
-      }
-      await db.run('UPDATE absence_excuses SET is_read = 1 WHERE id = ?', id);
-      res.json({ ok: true });
-    })
-  );
-
-  app.post(
-    '/api/admin/absence-excuses/read-all',
-    authenticate,
-    requireRoles('sheikh', 'team'),
-    ah(async (_req, res) => {
-      await db.run('UPDATE absence_excuses SET is_read = 1 WHERE is_read = 0');
-      res.json({ ok: true });
-    })
-  );
-
-  // ---------------------------------------------------------------------------
-  // UNIFIED REAL-TIME IN-APP NOTIFICATIONS (ALL ROLES: SHEIKH, TEAM, TEACHER, STUDENT)
-  // ---------------------------------------------------------------------------
-  app.get(
-    '/api/notifications',
-    authenticate,
-    ah(async (req: AuthenticatedRequest, res) => {
-      const role = req.auth!.role;
-      let rows: Array<{
-        id: number;
-        user_id: number | null;
-        role_target: string | null;
-        target_role: string | null;
-        title: string;
-        body: string;
-        type: string;
-        link: string | null;
-        is_read: number;
-        created_at: string;
-      }> = [];
-
-      if (req.auth!.kind === 'team') {
-        rows = await db.all(
-          `SELECT id, user_id, COALESCE(role_target, target_role) AS role_target, target_role,
-                  title, body, type, link, is_read, created_at
-           FROM notifications
-           WHERE role_target = 'team' OR target_role = 'team'
-           ORDER BY created_at DESC, id DESC
-           LIMIT 40`
-        );
-      } else {
-        const uid = req.auth!.userId!;
-        rows = await db.all(
-          `SELECT id, user_id, COALESCE(role_target, target_role) AS role_target, target_role,
-                  title, body, type, link, is_read, created_at
-           FROM notifications
-           WHERE user_id = ?
-              OR (user_id IS NULL AND (role_target = ? OR target_role = ?))
-           ORDER BY created_at DESC, id DESC
-           LIMIT 40`,
-          uid,
-          role,
-          role
-        );
-      }
-
-      const unreadCount = rows.filter((n) => !n.is_read).length;
-      res.json({ notifications: rows, unreadCount });
-    })
-  );
-
-  app.post(
-    '/api/notifications/:id/read',
-    authenticate,
-    ah(async (req: AuthenticatedRequest, res) => {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        res.status(400).json({ error: 'معرف الإشعار غير صالح.' });
-        return;
-      }
-      if (req.auth!.kind === 'team') {
-        await db.run(
-          `UPDATE notifications SET is_read = 1 WHERE id = ? AND (role_target = 'team' OR target_role = 'team')`,
-          id
-        );
-      } else {
-        const uid = req.auth!.userId!;
-        const role = req.auth!.role;
-        await db.run(
-          `UPDATE notifications SET is_read = 1
-           WHERE id = ? AND (user_id = ? OR (user_id IS NULL AND (role_target = ? OR target_role = ?)))`,
-          id,
-          uid,
-          role,
-          role
-        );
-      }
-      res.json({ ok: true });
-    })
-  );
-
-  app.post(
-    '/api/notifications/read-all',
-    authenticate,
-    ah(async (req: AuthenticatedRequest, res) => {
-      if (req.auth!.kind === 'team') {
-        await db.run(
-          `UPDATE notifications SET is_read = 1 WHERE (role_target = 'team' OR target_role = 'team') AND is_read = 0`
-        );
-      } else {
-        const uid = req.auth!.userId!;
-        const role = req.auth!.role;
-        await db.run(
-          `UPDATE notifications SET is_read = 1
-           WHERE (user_id = ? OR (user_id IS NULL AND (role_target = ? OR target_role = ?))) AND is_read = 0`,
-          uid,
-          role,
-          role
-        );
-      }
-      res.json({ ok: true });
     })
   );
 }

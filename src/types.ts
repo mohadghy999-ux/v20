@@ -417,30 +417,26 @@ export interface PreviousChallengeSummary {
   }>;
 }
 
+export interface PendingWhatsappAction {
+  kind: 'parents' | 'group';
+  targetType?: 'all_parents' | 'group_parents' | 'student_parent';
+  studentIdentifier?: string;
+  groupName?: string;
+  targetLabel: string;
+  recipientCount: number;
+  sharedFamilyPhonesCount?: number;
+  message: string;
+}
+
 export interface AppNotification {
   id: number;
   user_id?: number | null;
-  role_target?: string | null;
   target_role?: string | null;
+  role_target?: string | null;
   title: string;
   body: string;
-  type: string;
+  type: 'info' | 'success' | 'warning' | 'error' | string;
   link?: string | null;
-  is_read: number;
-  created_at: string;
-}
-
-export interface AbsenceExcuse {
-  id: number;
-  student_id: number | null;
-  student_name: string;
-  student_code?: string | null;
-  group_name?: string | null;
-  parent_phone: string;
-  parent_role: 'أب' | 'أم' | string;
-  absence_day: string;
-  absence_date: string;
-  excuse_text: string;
   is_read: number;
   created_at: string;
 }

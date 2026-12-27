@@ -95,7 +95,7 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
           </div>
         )}
         <div className="mb-3 flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold tracking-wide text-center">
-          <Hourglass className="h-4 w-4 shrink-0 animate-float-slow" />
+          <Hourglass className="h-4 w-4 shrink-0 animate-wiggle" />
           <span>{statusHeading}</span>
         </div>
         <div className="flex items-center justify-center gap-2 font-mono-num" dir="ltr">

@@ -46,10 +46,10 @@ import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './Prev
 import { TopBarClock } from './TopBarClock';
 import { SalawatBanner } from './SalawatBanner';
 import { ChangePasswordCard } from './ChangePasswordCard';
+import { NotificationCenter } from './NotificationCenter';
 import { useLiveCast } from '../hooks/useLiveCast';
 import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
-import { NotificationCenter } from './NotificationCenter';
 import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
   FATHER_PHONE_LABEL,
@@ -295,6 +295,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const dashboardInFlightRef = useRef<Promise<void> | null>(null);
   const pillsScrollRef = useRef<HTMLDivElement | null>(null);
   const [liveDataVersion, setLiveDataVersion] = useState(0);
+  const [liveUnreadNotifs, setLiveUnreadNotifs] = useState(0);
 
   const scrollTopPills = (direction: 'right' | 'left') => {
     const el = pillsScrollRef.current;
@@ -491,18 +492,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   };
 
   const isImpersonated = Boolean(session.impersonation);
-  const [liveUnreadNotifs, setLiveUnreadNotifs] = useState<number | null>(null);
-  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  const unreadNotifs = Math.max(
+    liveUnreadNotifs,
+    data?.notifications.filter((n) => !n.is_read).length || 0
   );
-  useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
-    const sync = () => setIsDesktopViewport(mq.matches);
-    sync();
-    mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
-  }, []);
-  const unreadNotifs = liveUnreadNotifs ?? (data?.notifications.filter((n) => !n.is_read).length || 0);
   const pendingWirds = (data?.wirds || []).filter((w) => w.status === 'pending');
 
   const navItems: Array<{
@@ -648,14 +641,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               onTogglePiP={floatingPiP.togglePiP}
             />
             <NotificationCenter
-              session={session}
-              isPrimary={!isDesktopViewport}
+              compact
               realtimeTick={realtimeTick}
-              onUnreadChange={setLiveUnreadNotifs}
+              onUnreadCountChange={setLiveUnreadNotifs}
               onNavigate={(link) => {
                 if (link === 'support') setActiveTab('support');
+                else if (link === 'community') setActiveTab('community');
+                else if (link === 'rewards') setActiveTab('rewards');
                 else setActiveTab('notifications');
-                setMobileMenuOpen(false);
               }}
             />
             <button
@@ -863,12 +856,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 onTogglePiP={floatingPiP.togglePiP}
               />
               <NotificationCenter
-                session={session}
-                isPrimary={isDesktopViewport}
                 realtimeTick={realtimeTick}
-                onUnreadChange={setLiveUnreadNotifs}
+                onUnreadCountChange={setLiveUnreadNotifs}
                 onNavigate={(link) => {
                   if (link === 'support') setActiveTab('support');
+                  else if (link === 'community') setActiveTab('community');
+                  else if (link === 'rewards') setActiveTab('rewards');
                   else setActiveTab('notifications');
                 }}
               />
@@ -982,6 +975,73 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     const attPct = Math.min(100, Math.max(10, presentCount * 10));
                     return (
                       <>
+                        {/* Kid-Friendly Playful Quick Action Cards */}
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                          {[
+                            {
+                              id: 'memorization' as StudentTab,
+                              title: 'الماضي واللوح',
+                              sub: pendingWirds.length ? `${pendingWirds.length} ورد منتظر` : 'راجع وردك الآن',
+                              gradient: 'from-pink-500 to-rose-500',
+                              icon: <BookOpen className="h-6 w-6 animate-bounce-gentle" />,
+                            },
+                            {
+                              id: 'rewards' as StudentTab,
+                              title: 'الجوائز والتحدي',
+                              sub: 'اربح هدايا رائعة',
+                              gradient: 'from-amber-400 to-orange-500',
+                              icon: <Gift className="h-6 w-6 animate-wiggle" />,
+                            },
+                            {
+                              id: 'leaderboard' as StudentTab,
+                              title: 'لوحة الشرف',
+                              sub: 'نافس أبطال المكتب',
+                              gradient: 'from-yellow-400 to-amber-500',
+                              icon: <Trophy className="h-6 w-6 animate-bounce-gentle" />,
+                            },
+                            {
+                              id: 'ai' as StudentTab,
+                              title: 'المساعد الذكي',
+                              sub: 'اسأل واستمع لتلاوة',
+                              gradient: 'from-violet-500 to-purple-600',
+                              icon: <Sparkles className="h-6 w-6 animate-float-slow" />,
+                            },
+                            {
+                              id: 'community' as StudentTab,
+                              title: 'جروب المنصة',
+                              sub: 'تواصل مع أصدقائك',
+                              gradient: 'from-emerald-500 to-teal-500',
+                              icon: <Users className="h-6 w-6" />,
+                            },
+                            {
+                              id: 'support' as StudentTab,
+                              title: 'فريق الدعم',
+                              sub: 'نحن هنا لمساعدتك',
+                              gradient: 'from-sky-500 to-cyan-500',
+                              icon: <LifeBuoy className="h-6 w-6" />,
+                            },
+                          ].map((card) => (
+                            <button
+                              key={card.id}
+                              type="button"
+                              onClick={() => setActiveTab(card.id)}
+                              className={`el-btn-press el-card-hover group flex flex-col items-center justify-center gap-2 rounded-3xl bg-gradient-to-br ${card.gradient} p-4 text-center text-white shadow-[0_12px_24px_-10px_rgba(15,23,42,0.22)] cursor-pointer`}
+                            >
+                              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/25 backdrop-blur-xs">
+                                {card.icon}
+                              </div>
+                              <div>
+                                <div className="text-sm font-extrabold leading-tight font-display">
+                                  {card.title}
+                                </div>
+                                <div className="mt-0.5 text-[11px] font-semibold text-white/90">
+                                  {card.sub}
+                                </div>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+
                         <div className="animate-fade-slide-up el-stagger-1 el-card-hover rounded-[24px] border border-slate-100/90 border-r-4 border-r-[#A63A79] bg-white p-5 sm:p-6 shadow-[0_10px_32px_-12px_rgba(15,23,42,0.07)]">
                           <div className="flex flex-wrap items-center justify-between gap-4">
                             <div className="flex items-center gap-3.5 min-w-0">

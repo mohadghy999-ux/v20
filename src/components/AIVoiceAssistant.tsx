@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ImagePlus,
   Loader2,
+  MessageCircle,
   Mic,
   Pause,
   Play,
@@ -22,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest, getImpersonationId, getMemoryToken } from '../lib/api';
+import type { PendingWhatsappAction } from '../types';
 
 const AI_API_BASE = (
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
@@ -80,6 +82,9 @@ interface ChatItem {
   retryPrompt?: { text: string; image?: PendingImageAttachment | null };
   actions?: ExecutedAction[];
   recitation?: QuranRecitationPayload | null;
+  pendingWhatsapp?: PendingWhatsappAction | null;
+  pendingWhatsappStatus?: 'pending' | 'sending' | 'sent' | 'cancelled' | 'error';
+  pendingWhatsappResult?: string | null;
   audioBase64?: string | null;
   createdAt: string;
 }
@@ -1212,6 +1217,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       reply: string;
       actionsExecuted?: ExecutedAction[];
       recitation?: QuranRecitationPayload | null;
+      pendingWhatsapp?: PendingWhatsappAction | null;
       audioBase64?: string | null;
     }
 
@@ -1232,6 +1238,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         streaming: false,
         actions: res.actionsExecuted || [],
         recitation: res.recitation || null,
+        pendingWhatsapp: res.pendingWhatsapp || null,
+        pendingWhatsappStatus: res.pendingWhatsapp ? 'pending' : undefined,
         audioBase64: res.audioBase64 || null,
         createdAt: new Date().toISOString(),
       };
@@ -1349,6 +1357,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                 reply?: string;
                 actionsExecuted?: ExecutedAction[];
                 recitation?: QuranRecitationPayload | null;
+                pendingWhatsapp?: PendingWhatsappAction | null;
                 audioBase64?: string | null;
                 error?: string;
               };
@@ -1368,6 +1377,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                   reply: evt.reply || streamedText,
                   actionsExecuted: evt.actionsExecuted || [],
                   recitation: evt.recitation || null,
+                  pendingWhatsapp: evt.pendingWhatsapp || null,
                   audioBase64: evt.audioBase64 || null,
                 };
               } else if (evt.type === 'error') {
@@ -1474,6 +1484,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             reply: string;
             actionsExecuted?: ExecutedAction[];
             recitation?: QuranRecitationPayload | null;
+            pendingWhatsapp?: PendingWhatsappAction | null;
             audioBase64?: string | null;
           }>('/api/ai/voice', {
             method: 'POST',
@@ -1502,6 +1513,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             text: res.reply,
             actions: res.actionsExecuted || [],
             recitation: res.recitation || null,
+            pendingWhatsapp: res.pendingWhatsapp || null,
+            pendingWhatsappStatus: res.pendingWhatsapp ? 'pending' : undefined,
             audioBase64: res.audioBase64 || null,
             createdAt: new Date().toISOString(),
           };
@@ -1688,19 +1701,87 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     }
   };
 
-  const quickCommands = isSheikh
-    ? [
-        'اقرأ لي حاجة على ذوقك',
-        'اقرأ سورة الفاتحة كل آية بصوت شيخ مختلف',
-        'اقرأ الفاتحة: آية 1 الحصري، 2 المنشاوي، 3 العفاسي، 4 إدريس أبكر',
-        'اعرض لي ملخص المنصة والطلاب والحضور اليوم',
-      ]
-    : [
-        'اقرأ لي حاجة على ذوقك',
-        'اقرأ سورة الفاتحة كل آية بصوت شيخ مختلف',
-        'اقرأ آية الكرسي بصوت إدريس أبكر',
-        'اشرح لي نظرية النسبية ببساطة',
-      ];
+  const handleUpdatePendingWhatsappText = (msgId: string, nextText: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId && m.pendingWhatsapp
+          ? { ...m, pendingWhatsapp: { ...m.pendingWhatsapp, message: nextText } }
+          : m
+      )
+    );
+  };
+
+  const handleConfirmPendingWhatsapp = async (msgId: string, action: PendingWhatsappAction) => {
+    const cleanText = action.message.trim();
+    if (!cleanText) return;
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId ? { ...m, pendingWhatsappStatus: 'sending', pendingWhatsappResult: null } : m
+      )
+    );
+    try {
+      const res = await apiRequest<{ ok: boolean; summary: string }>('/api/ai/confirm-whatsapp', {
+        method: 'POST',
+        timeoutMs: 65_000,
+        body: JSON.stringify({ ...action, message: cleanText }),
+      });
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                pendingWhatsappStatus: res.ok ? 'sent' : 'error',
+                pendingWhatsappResult: res.summary || (res.ok ? 'تم الإرسال بنجاح.' : 'تعذر الإرسال.'),
+              }
+            : m
+        )
+      );
+      if (res.ok && onActionsExecuted) {
+        void Promise.resolve(onActionsExecuted()).catch(() => undefined);
+      }
+    } catch (err) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                pendingWhatsappStatus: 'error',
+                pendingWhatsappResult: err instanceof Error ? err.message : 'تعذر إرسال رسالة الواتساب.',
+              }
+            : m
+        )
+      );
+    }
+  };
+
+  const handleCancelPendingWhatsapp = (msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              pendingWhatsappStatus: 'cancelled',
+              pendingWhatsappResult: 'تم إلغاء الإرسال دون إرسال أي رسالة.',
+            }
+          : m
+      )
+    );
+  };
+
+  const quickCommands =
+    isSheikh || isTeam
+      ? [
+          'اعرض لي ملخص المنصة والطلاب والحضور اليوم',
+          'جهز رسالة واتساب تهنئة لكل أولياء الأمور بمناسبة التفوق',
+          'جهز رسالة تذكير لجروب الواتساب الرئيسي بموعد الحلقة',
+          'اعرض لي التحديات والجوائز الحالية',
+        ]
+      : [
+          'اقرأ لي حاجة على ذوقك',
+          'اقرأ سورة الفاتحة كل آية بصوت شيخ مختلف',
+          'اقرأ آية الكرسي بصوت إدريس أبكر',
+          'اشرح لي نظرية النسبية ببساطة',
+        ];
 
   return (
     <div className="w-full max-w-full overflow-x-hidden rounded-3xl border border-slate-100 bg-white p-4 sm:p-6 shadow-[0_10px_34px_-12px_rgba(15,23,42,0.08)] space-y-4">
@@ -1898,6 +1979,80 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                       {act.label}: {act.summary}
                     </span>
                   ))}
+                </div>
+              )}
+
+              {m.pendingWhatsapp && (
+                <div className="mt-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50/80 p-3.5 space-y-2.5 text-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-950">
+                      <MessageCircle className="h-4 w-4 text-emerald-600 shrink-0" />
+                      <span>معاينة رسالة واتساب قبل الإرسال</span>
+                    </div>
+                    <span className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 border border-emerald-200">
+                      {m.pendingWhatsapp.targetLabel} · {m.pendingWhatsapp.recipientCount}{' '}
+                      {m.pendingWhatsapp.kind === 'group' ? 'جروب' : 'رقم'}
+                    </span>
+                  </div>
+                  {m.pendingWhatsapp.sharedFamilyPhonesCount ? (
+                    <div className="text-[11px] font-bold text-emerald-800">
+                      تم دمج الإخوة المشتركين في {m.pendingWhatsapp.sharedFamilyPhonesCount} أسرة برسالة واحدة مخصصة.
+                    </div>
+                  ) : null}
+                  <textarea
+                    rows={5}
+                    value={m.pendingWhatsapp.message}
+                    disabled={
+                      m.pendingWhatsappStatus === 'sending' ||
+                      m.pendingWhatsappStatus === 'sent' ||
+                      m.pendingWhatsappStatus === 'cancelled'
+                    }
+                    onChange={(e) => handleUpdatePendingWhatsappText(m.id, e.target.value)}
+                    className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs sm:text-sm leading-relaxed focus:border-emerald-500 focus:outline-none disabled:opacity-75"
+                  />
+                  {m.pendingWhatsappStatus === 'sent' && (
+                    <div className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>{m.pendingWhatsappResult || 'تم إرسال الرسالة بنجاح عبر واتساب.'}</span>
+                    </div>
+                  )}
+                  {m.pendingWhatsappStatus === 'cancelled' && (
+                    <div className="rounded-xl bg-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700">
+                      {m.pendingWhatsappResult || 'تم إلغاء الإرسال.'}
+                    </div>
+                  )}
+                  {m.pendingWhatsappStatus === 'error' && (
+                    <div className="rounded-xl bg-rose-100 border border-rose-200 px-3 py-2 text-xs font-bold text-rose-800">
+                      {m.pendingWhatsappResult || 'تعذر الإرسال، يمكنك تعديل النص والمحاولة مرة أخرى.'}
+                    </div>
+                  )}
+                  {(m.pendingWhatsappStatus === 'pending' ||
+                    m.pendingWhatsappStatus === 'error' ||
+                    m.pendingWhatsappStatus === 'sending') && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={m.pendingWhatsappStatus === 'sending' || !m.pendingWhatsapp.message.trim()}
+                        onClick={() => void handleConfirmPendingWhatsapp(m.id, m.pendingWhatsapp!)}
+                        className="el-btn-press inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                      >
+                        {m.pendingWhatsappStatus === 'sending' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        {m.pendingWhatsappStatus === 'sending' ? 'جاري الإرسال...' : 'تأكيد وإرسال الآن'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={m.pendingWhatsappStatus === 'sending'}
+                        onClick={() => handleCancelPendingWhatsapp(m.id)}
+                        className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

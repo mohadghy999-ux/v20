@@ -248,26 +248,16 @@ export function broadcastNotificationToUser(userId: number, notification: unknow
 }
 
 export function broadcastNotificationToRoles(
-  roles: Array<'team' | 'sheikh' | 'teacher' | 'student'>,
+  roles: Array<'sheikh' | 'team' | 'teacher' | 'student'>,
   notification: unknown
 ): void {
   const roleSet = new Set(roles);
   const data = JSON.stringify({ type: 'notification:new', payload: notification });
   for (const c of clients) {
     if (c.ws.readyState !== WebSocket.OPEN) continue;
-    const clientRole = normalizeWsRole(c.kind, c.role);
-    if (roleSet.has(clientRole)) {
-      c.ws.send(data);
-    }
-  }
-}
-
-export function broadcastAbsenceExcuseEvent(payload: unknown): void {
-  const data = JSON.stringify({ type: 'absence_excuse:new', payload });
-  for (const c of clients) {
-    if (c.ws.readyState !== WebSocket.OPEN) continue;
-    const clientRole = normalizeWsRole(c.kind, c.role);
-    if (clientRole === 'team' || clientRole === 'sheikh') {
+    const isTeamClient = c.kind === 'team' && roleSet.has('team');
+    const isUserClient = c.kind === 'user' && c.role && roleSet.has(c.role as 'sheikh' | 'team' | 'teacher' | 'student');
+    if (isTeamClient || isUserClient) {
       c.ws.send(data);
     }
   }

@@ -1,14 +1,23 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel, Type, type Content, type FunctionDeclaration } from '@google/genai';
 import { db, isServerlessRuntime, logAudit, logTechnical } from './db.ts';
-import { createNotification, getStudentPointsSummary, markStudentAttendance } from './pointsAndAttendance.ts';
+import { createNotification, getStudentPointsSummary, markStudentAttendance, notifyRoles } from './pointsAndAttendance.ts';
 import { getAcademyDateString, hashSecret, normalizePhone } from './security.ts';
 import {
   getAllParentPhones,
   getBestParentPhone,
+  getEffectiveWhatsappGroupId,
   normalizeBridgeParentPhone,
   sendWhatsappBulkParents,
+  sendWhatsappGroupMessage,
 } from './whatsappBridge.ts';
+import {
+  getPreviousChallengesPayload,
+  publishChallengeWinners,
+  runWeightedRewardDraw,
+  type RewardChallengeRow,
+} from './challenges.ts';
+import { broadcastCommunityEvent } from './realtime.ts';
 import {
   evaluateWirdSession,
   formatPointsSigned,
@@ -80,6 +89,17 @@ export interface ExecutedAIAction {
 export interface AIChatHistoryItem {
   role: 'user' | 'assistant';
   text: string;
+}
+
+export interface PendingWhatsappAction {
+  kind: 'parents' | 'group';
+  targetType?: 'all_parents' | 'group_parents' | 'student_parent';
+  studentIdentifier?: string;
+  groupName?: string;
+  targetLabel: string;
+  recipientCount: number;
+  sharedFamilyPhonesCount?: number;
+  message: string;
 }
 
 function addDaysToDateStr(dateStr: string, days: number): string {
@@ -530,16 +550,67 @@ const SHEIKH_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ['targetType', 'message'],
     },
   },
+  {
+    name: 'send_whatsapp_group_message',
+    description:
+      'تجهيز وإرسال رسالة واتساب منسقة إلى جروب الواتساب الرئيسي للمنصة (المضبوط في إعدادات الواتساب). ستُعرض معاينة قابلة للتعديل والتأكيد قبل الإرسال الفعلي.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        message: {
+          type: Type.STRING,
+          description: 'نص رسالة الواتساب المنسق لإرساله إلى جروب الواتساب الرئيسي للمنصة.',
+        },
+      },
+      required: ['message'],
+    },
+  },
+  {
+    name: 'manage_rewards_and_challenges',
+    description:
+      'إدارة الجوائز والتحديات والسحب والفائزين: عرض التحديات والجوائز (list)، إنشاء تحدي جديد (create_challenge)، إضافة جائزة لتحدي (add_reward)، نشر تحدي للطلاب (publish_challenge)، إنهاء التحدي الحالي وإجراء السحب (end_challenge)، نشر الفائزين (publish_winners).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: 'list | create_challenge | add_reward | publish_challenge | end_challenge | publish_winners',
+        },
+        challengeId: { type: Type.NUMBER, description: 'معرف التحدي (اختياري؛ يستخدم التحدي النشط أو الأحدث إن لم يُذكر)' },
+        title: { type: Type.STRING, description: 'عنوان التحدي أو اسم الجائزة' },
+        description: { type: Type.STRING, description: 'وصف الجائزة' },
+        pointsCost: { type: Type.NUMBER, description: 'تكلفة الفرصة بالنقاط للجائزة' },
+        stock: { type: Type.NUMBER, description: 'عدد الفائزين/النسخ المتاحة للجائزة' },
+        durationDays: { type: Type.NUMBER, description: 'مدة التحدي بالأيام' },
+        durationHours: { type: Type.NUMBER, description: 'ساعات إضافية لمدة التحدي' },
+      },
+      required: ['action'],
+    },
+  },
 ];
 
-const SEND_PARENT_WHATSAPP_TOOL: FunctionDeclaration =
-  SHEIKH_TOOL_DECLARATIONS[SHEIKH_TOOL_DECLARATIONS.length - 1];
+const SEND_PARENT_WHATSAPP_TOOL: FunctionDeclaration = SHEIKH_TOOL_DECLARATIONS.find(
+  (t) => t.name === 'send_parent_whatsapp_message'
+)!;
+const SEND_WHATSAPP_GROUP_TOOL: FunctionDeclaration = SHEIKH_TOOL_DECLARATIONS.find(
+  (t) => t.name === 'send_whatsapp_group_message'
+)!;
 
 async function executeSheikhTool(
   toolName: string,
   args: Record<string, unknown>,
-  actor: { role: 'sheikh' | 'team'; userId?: number | null; label: string; allowPointsModification?: boolean }
-): Promise<{ result: Record<string, unknown>; actionLog: ExecutedAIAction }> {
+  actor: {
+    role: 'sheikh' | 'team';
+    userId?: number | null;
+    label: string;
+    allowPointsModification?: boolean;
+    confirmWhatsappDispatch?: boolean;
+  }
+): Promise<{
+  result: Record<string, unknown>;
+  actionLog: ExecutedAIAction;
+  pendingWhatsapp?: PendingWhatsappAction | null;
+}> {
   const now = new Date().toISOString();
   const todayAcademy = getAcademyDateString();
 
@@ -1638,6 +1709,45 @@ async function executeSheikhTool(
           throw new Error('لا توجد أرقام واتساب صالحة مسجلة لأولياء الأمور في النطاق المحدد.');
         }
 
+        const targetLabel =
+          targetType === 'student_parent'
+            ? `ولي أمر ${targetStudents[0]?.full_name}`
+            : targetType === 'group_parents'
+            ? recipientLabel.replace(' (المساعد الذكي)', '')
+            : 'جميع أولياء الأمور';
+
+        if (!actor.confirmWhatsappDispatch) {
+          const preview: PendingWhatsappAction = {
+            kind: 'parents',
+            targetType,
+            studentIdentifier: targetType === 'student_parent' ? String(targetStudents[0]?.id) : undefined,
+            groupName: targetType === 'group_parents' ? String(args.groupName || '').trim() : undefined,
+            targetLabel,
+            recipientCount: reports.length,
+            sharedFamilyPhonesCount,
+            message,
+          };
+          return {
+            result: {
+              ok: true,
+              pendingConfirmation: true,
+              targetType,
+              targetLabel,
+              studentsCount: targetStudents.length,
+              uniquePhonesCount: reports.length,
+              sharedFamilyPhonesCount,
+              messagePreview: message,
+            },
+            pendingWhatsapp: preview,
+            actionLog: {
+              tool: toolName,
+              label: 'تجهيز معاينة رسالة واتساب',
+              ok: true,
+              summary: `جاهزة للتعديل والتأكيد قبل الإرسال إلى ${reports.length} رقم (${targetLabel})`,
+            },
+          };
+        }
+
         const sendRes = await sendWhatsappBulkParents({
           reports,
           actorLabel: `${actor.label} (المساعد الذكي)`,
@@ -1677,12 +1787,7 @@ async function executeSheikhTool(
             failedCount: sendRes.failedCount,
             firstError: sendRes.errors[0]?.reason || sendRes.error || null,
             messageSent: reports[0]?.message || message,
-            targetLabel:
-              targetType === 'student_parent'
-                ? targetStudents[0]?.full_name
-                : targetType === 'group_parents'
-                ? recipientLabel
-                : 'جميع أولياء الأمور',
+            targetLabel,
           },
           actionLog: {
             tool: toolName,
@@ -1691,6 +1796,261 @@ async function executeSheikhTool(
             summary,
           },
         };
+      }
+
+      case 'send_whatsapp_group_message': {
+        const message = typeof args.message === 'string' ? args.message.trim() : '';
+        if (!message) {
+          throw new Error('نص رسالة جروب الواتساب فارغ.');
+        }
+        if (message.length > 3500) {
+          throw new Error('نص الرسالة طويل جداً (الحد الأقصى 3500 حرف).');
+        }
+        const groupId = await getEffectiveWhatsappGroupId();
+        if (!groupId) {
+          throw new Error('لم يتم تحديد جروب واتساب في إعدادات المنصة بعد.');
+        }
+        const targetLabel = 'جروب الواتساب الرئيسي للمنصة';
+
+        if (!actor.confirmWhatsappDispatch) {
+          return {
+            result: {
+              ok: true,
+              pendingConfirmation: true,
+              targetLabel,
+              recipientCount: 1,
+              messagePreview: message,
+            },
+            pendingWhatsapp: {
+              kind: 'group',
+              targetLabel,
+              recipientCount: 1,
+              message,
+            },
+            actionLog: {
+              tool: toolName,
+              label: 'تجهيز معاينة رسالة لجروب الواتساب',
+              ok: true,
+              summary: 'جاهزة للتعديل والتأكيد قبل الإرسال لجروب الواتساب الرئيسي',
+            },
+          };
+        }
+
+        const sendRes = await sendWhatsappGroupMessage({
+          message,
+          groupId,
+          jobType: 'whatsapp_ai_parent_message',
+          recipientName: targetLabel,
+        });
+        await logAudit({
+          actorType: actor.role,
+          actorId: actor.userId ?? null,
+          actorLabel: `${actor.label} (المساعد الذكي)`,
+          action: sendRes.ok ? 'ai_sent_group_whatsapp' : 'ai_failed_group_whatsapp',
+          targetType: 'whatsapp_group',
+          details: sendRes.ok ? `تم الإرسال إلى ${targetLabel}` : `فشل: ${sendRes.error || ''}`,
+        }).catch(() => undefined);
+
+        return {
+          result: {
+            ok: sendRes.ok,
+            targetLabel,
+            error: sendRes.ok ? null : sendRes.error || 'تعذر الإرسال إلى جروب الواتساب.',
+          },
+          actionLog: {
+            tool: toolName,
+            label: 'إرسال رسالة إلى جروب الواتساب',
+            ok: sendRes.ok,
+            summary: sendRes.ok
+              ? `تم إرسال الرسالة بنجاح إلى ${targetLabel}.`
+              : sendRes.error || 'تعذر الإرسال إلى جروب الواتساب.',
+          },
+        };
+      }
+
+      case 'manage_rewards_and_challenges': {
+        const subAction = String(args.action || 'list').trim().toLowerCase();
+        if (subAction === 'list') {
+          const [challenges, rewards, previous] = await Promise.all([
+            db.all<RewardChallengeRow>('SELECT * FROM reward_challenges ORDER BY id DESC LIMIT 10'),
+            db.all('SELECT id, title, points_cost, stock, challenge_id, is_active FROM rewards ORDER BY id DESC LIMIT 20'),
+            getPreviousChallengesPayload(null, { includeUnpublished: true }),
+          ]);
+          return {
+            result: { ok: true, challenges, rewards, previousChallengesCount: previous.length },
+            actionLog: {
+              tool: toolName,
+              label: 'عرض التحديات والجوائز',
+              ok: true,
+              summary: `${challenges.length} تحديات و${rewards.length} جوائز مسجلة`,
+            },
+          };
+        }
+
+        if (subAction === 'create_challenge') {
+          const title = String(args.title || '').trim();
+          if (!title) throw new Error('يرجى تحديد عنوان التحدي.');
+          const durationDays = Math.min(365, Math.max(0, Math.trunc(Number(args.durationDays ?? 7))));
+          const durationHours = Math.min(23, Math.max(0, Math.trunc(Number(args.durationHours ?? 0))));
+          const effDays = durationDays === 0 && durationHours === 0 ? 7 : durationDays;
+          const info = await db.run(
+            `INSERT INTO reward_challenges (title, status, duration_days, duration_hours, created_by, created_at, updated_at)
+             VALUES (?, 'draft', ?, ?, ?, ?, ?)`,
+            title,
+            effDays,
+            durationHours,
+            actor.label,
+            now,
+            now
+          );
+          const challengeId = Number(info.lastInsertRowid);
+          broadcastCommunityEvent('rewards:updated', { action: 'challenge_created', challengeId });
+          return {
+            result: { ok: true, challengeId, title, status: 'draft', durationDays: effDays, durationHours },
+            actionLog: {
+              tool: toolName,
+              label: 'إنشاء تحدي جديد',
+              ok: true,
+              summary: `تم إنشاء مسودة التحدي «${title}» لمدة ${effDays} يوم`,
+            },
+          };
+        }
+
+        if (subAction === 'add_reward') {
+          const title = String(args.title || '').trim();
+          if (!title) throw new Error('يرجى تحديد اسم الجائزة.');
+          const pointsCost = Math.max(1, Math.trunc(Number(args.pointsCost ?? 50)));
+          const stock = Math.max(1, Math.trunc(Number(args.stock ?? 1)));
+          const description = String(args.description || '').trim();
+          let targetChallengeId = args.challengeId ? Number(args.challengeId) : null;
+          if (!targetChallengeId) {
+            const c = await db.get<{ id: number }>(
+              `SELECT id FROM reward_challenges WHERE status IN ('draft','active') ORDER BY id DESC LIMIT 1`
+            );
+            targetChallengeId = c?.id ?? null;
+          }
+          const info = await db.run(
+            `INSERT INTO rewards (challenge_id, title, description, points_cost, stock, max_chances_per_student, is_active, created_at)
+             VALUES (?, ?, ?, ?, ?, 1, 1, ?)`,
+            targetChallengeId,
+            title,
+            description,
+            pointsCost,
+            stock,
+            now
+          );
+          broadcastCommunityEvent('rewards:updated', { action: 'created', challengeId: targetChallengeId });
+          return {
+            result: { ok: true, rewardId: Number(info.lastInsertRowid), challengeId: targetChallengeId, title, pointsCost, stock },
+            actionLog: {
+              tool: toolName,
+              label: 'إضافة جائزة جديدة',
+              ok: true,
+              summary: `تمت إضافة الجائزة «${title}» (${pointsCost} نقطة، ${stock} فائزين)`,
+            },
+          };
+        }
+
+        if (subAction === 'publish_challenge') {
+          const targetId = args.challengeId
+            ? Number(args.challengeId)
+            : (await db.get<{ id: number }>(`SELECT id FROM reward_challenges WHERE status = 'draft' ORDER BY id DESC LIMIT 1`))?.id;
+          if (!targetId) throw new Error('لا يوجد تحدٍ مسودة لنشره.');
+          const draft = await db.get<RewardChallengeRow>('SELECT * FROM reward_challenges WHERE id = ?', targetId);
+          if (!draft) throw new Error('التحدي غير موجود.');
+          const d = Number(draft.duration_days || 0);
+          const h = Number(draft.duration_hours || 0);
+          const finalEndsAt = new Date(Date.now() + ((d > 0 || h > 0 ? d * 24 + h : 7 * 24) * 3600 * 1000)).toISOString();
+          await db.run(
+            `UPDATE reward_challenges SET status = 'active', started_at = ?, ends_at = ?, published_by = ?, published_at = ?, updated_at = ? WHERE id = ?`,
+            now,
+            finalEndsAt,
+            actor.label,
+            now,
+            now,
+            targetId
+          );
+          await db.run('UPDATE platform_settings SET rewards_challenge_end_at = ?, updated_at = ? WHERE id = 1', finalEndsAt, now);
+          await notifyRoles({
+            roles: ['student', 'teacher', 'team', 'sheikh'],
+            title: `🎁 تحدي جوائز جديد: ${draft.title}`,
+            body: `بدأ تحدي جوائز جديد الآن! ادخل صفحة المكافآت والجوائز وشارك بفرصك قبل انتهاء المدة.`,
+            type: 'success',
+            link: 'rewards',
+          }).catch(() => undefined);
+          broadcastCommunityEvent('rewards:updated', { action: 'published', challengeId: targetId });
+          return {
+            result: { ok: true, challengeId: targetId, endsAt: finalEndsAt },
+            actionLog: {
+              tool: toolName,
+              label: 'نشر تحدي الجوائز',
+              ok: true,
+              summary: `تم نشر التحدي «${draft.title}» وإرسال إشعار للجميع`,
+            },
+          };
+        }
+
+        if (subAction === 'end_challenge') {
+          const targetId = args.challengeId
+            ? Number(args.challengeId)
+            : (await db.get<{ id: number }>(`SELECT id FROM reward_challenges WHERE status = 'active' ORDER BY id DESC LIMIT 1`))?.id;
+          if (!targetId) throw new Error('لا يوجد تحدٍ نشط لإنهائه حالياً.');
+          const ch = await db.get<RewardChallengeRow>('SELECT * FROM reward_challenges WHERE id = ?', targetId);
+          const endedAt = new Date(Date.now() - 1000).toISOString();
+          await db.run('UPDATE platform_settings SET rewards_challenge_end_at = ?, updated_at = ? WHERE id = 1', endedAt, now);
+          await runWeightedRewardDraw({
+            challengeId: targetId,
+            drawnByLabel: `${actor.label} (المساعد الذكي)`,
+            forceRedraw: false,
+            notifyWinners: false,
+          });
+          await db.run(
+            `UPDATE reward_challenges SET status = 'ended', ends_at = ?, drawn_at = COALESCE(drawn_at, ?), updated_at = ? WHERE id = ?`,
+            endedAt,
+            now,
+            now,
+            targetId
+          );
+          await notifyRoles({
+            roles: ['sheikh', 'team', 'student'],
+            title: `انتهى التحدي: ${ch?.title || 'تحدي الجوائز'}`,
+            body: 'انتهى وقت التحدي وتم إجراء السحب التلقائي وبانتظار إعلان الفائزين.',
+            type: 'info',
+            link: 'rewards',
+          }).catch(() => undefined);
+          broadcastCommunityEvent('rewards:updated', { action: 'duration_updated', challengeId: targetId });
+          return {
+            result: { ok: true, challengeId: targetId },
+            actionLog: {
+              tool: toolName,
+              label: 'إنهاء التحدي وإجراء السحب',
+              ok: true,
+              summary: `تم إنهاء التحدي «${ch?.title || targetId}» وإجراء السحب`,
+            },
+          };
+        }
+
+        if (subAction === 'publish_winners') {
+          const targetId = args.challengeId
+            ? Number(args.challengeId)
+            : (await db.get<{ id: number }>(`SELECT id FROM reward_challenges WHERE status = 'ended' ORDER BY id DESC LIMIT 1`))?.id;
+          if (!targetId) throw new Error('لا يوجد تحدٍ منتهٍ لنشر فائزيه.');
+          const pubRes = await publishChallengeWinners({
+            challengeId: targetId,
+            publishedByLabel: actor.label,
+          });
+          return {
+            result: { ...pubRes, ok: true },
+            actionLog: {
+              tool: toolName,
+              label: 'نشر الفائزين وإرسال التهاني',
+              ok: true,
+              summary: `تم نشر الفائزين في التحدي #${targetId} وإرسال التهاني عبر المنصة والواتساب`,
+            },
+          };
+        }
+
+        throw new Error(`إجراء التحدي/الجوائز غير معروف: ${subAction}`);
       }
 
       default:
@@ -2487,7 +2847,7 @@ function buildAssistantSystemContext(params: {
   const looksLikePlatformAdminCmd =
     canExecuteSheikhCommands &&
     (looksLikeParentWhatsappCmd ||
-      /(?:^|\s)(?:طالب|طلاب|معلم|معلمون|معلمين|حلقه|حلقات|نقطه|نقاط|غياب|حضور|تاخير|عذر|ماضي|لوح|تسميع|ورد|اوراد|اعداد|اعدادات|منصه|عطله|اجازه|اشعار|جائزه|جوائز|هديه|هدايا|مكافاه|مكافات|بيانات|تقرير|تقارير|ملخص|احصائيات|اضف|سجل|احذف|عدل|غير|اقفل|افتح|ارصد|قيم|امسح|اعط|اخصم|خصم|كافئ|تفاصيل|حاله)(?:\s|$)/.test(
+      /(?:^|\s)(?:طالب|طلاب|معلم|معلمون|معلمين|حلقه|حلقات|نقطه|نقاط|غياب|حضور|تاخير|عذر|ماضي|لوح|تسميع|ورد|اوراد|اعداد|اعدادات|منصه|عطله|اجازه|اشعار|جائزه|جوائز|تحدي|تحديات|فائز|فائزين|قرعه|سحب|هديه|هدايا|مكافاه|مكافات|بيانات|تقرير|تقارير|ملخص|احصائيات|اضف|سجل|احذف|عدل|غير|اقفل|افتح|ارصد|قيم|امسح|اعط|اخصم|خصم|كافئ|تفاصيل|حاله|جروب|واتس|واتساب)(?:\s|$)/.test(
         normPrompt
       ));
   const looksLikeRecitation =
@@ -2517,13 +2877,13 @@ function buildAssistantSystemContext(params: {
   const parentWhatsappInstruction =
     canSendParentWhatsapp && looksLikeParentWhatsappCmd
       ? [
-          `مهم جداً: لديك بالفعل صلاحية حقيقية وفعّالة لإرسال رسائل واتساب مباشرة لأولياء أمور طلاب «${params.settings.academy_name}» عبر أداة send_parent_whatsapp_message المتصلة ببوابة واتساب المنصة.`,
-          '- النظام يخصّص كل رسالة تلقائياً باسم كل ولي أمر وأسماء جميع أبنائه المسجلين على رقمه، ويدمج الإخوة المشتركين في نفس الرقم برسالة واحدة فقط تلقائياً (أما التقارير الأسبوعية فتبقى لكل طالب بشكل مستقل كما هي).',
-          '- ممنوع تماماً أن تقول «بما أنني مساعد ذكي نصي لا يمكنني إرسال رسائل واتساب» أو تطلب من المستخدم نسخ الرسالة وإرسالها بنفسه! أنت قادر على الإرسال الفعلي عبر الأداة.',
-          '- عند تمرير message إلى الأداة اكتب فقط متن الرسالة المنسق الجميل (تنسيق واتساب *بالخط العريض*، نقاط مرتبة، إيموجي هادئ، وتوقيع باسم منصة الشيخ عمارة السعدني رحمه الله) دون كتابة اسم طالب ثابت أو ترحيب متكرر، لأن النظام سيضيف ترحيباً مخصصاً باسم كل ولي أمر وأبنائه في أول كل رسالة تلقائياً.',
-          '- إذا طلب المستخدم تنسيق/صياغة/كتابة رسالة فقط دون أمر إرسال: نسّقها واعرضها عليه دون إرسالها وأخبره أن يقول «ابعتها» لإرسالها فوراً.',
-          '- إذا طلب المستخدم الإرسال صراحةً (مثل: ابعتها، ابعثها، أرسلها، نسقلي وابعتها، ابعت لولي أمر الطالب فلان، ابعت لكل أولياء الأمور، ابعت لحلقة فلان، تمام ابعتها): استدعِ أداة send_parent_whatsapp_message فوراً (targetType="all_parents" للجميع، أو "group_parents" لحلقة معينة مع groupName، أو "student_parent" مع studentIdentifier لطالب محدد).',
-          '- بعد تنفيذ الأداة اعرض مثالاً للرسالة المخصصة المرسلة واذكر العدد الفعلي للأرقام المستلمة (sentCount/totalCount) وعدد الأسر التي تم دمج إخوتها في رسالة واحدة.',
+          `مهم جداً: لديك صلاحية حقيقية وفعّالة لإرسال رسائل واتساب مباشرة لأولياء أمور طلاب «${params.settings.academy_name}» عبر أداة send_parent_whatsapp_message، أو إلى جروب الواتساب الرئيسي عبر أداة send_whatsapp_group_message.`,
+          '- عند استدعاء إحدى أداتي الواتساب يقوم النظام تلقائياً بإظهار بطاقة معاينة قابلة للتعديل للمستخدم فيها زر «تأكيد وإرسال الآن» قبل الإرسال الفعلي لحماية أولياء الأمور من أي خطأ.',
+          '- النظام يخصّص كل رسالة لولي الأمر تلقائياً باسمه وأسماء جميع أبنائه المسجلين على رقمه، ويدمج الإخوة المشتركين في نفس الرقم برسالة واحدة فقط.',
+          '- ممنوع تماماً أن تقول «بما أنني مساعد ذكي نصي لا يمكنني إرسال رسائل واتساب»! استدعِ الأداة المناسبة لتجهيز بطاقة الإرسال الفورية.',
+          '- عند تمرير message إلى send_parent_whatsapp_message اكتب فقط متن الرسالة المنسق الجميل (تنسيق واتساب *عريض*، إيموجي هادئ، وتوقيع باسم مكتب الشيخ عمارة السعدني رحمه الله) دون ترحيب متكرر.',
+          '- إذا طلب الإرسال لجروب الواتساب الرئيسي أو جروب المنصة استدعِ send_whatsapp_group_message. وإذا طلب الإرسال لأولياء الأمور (الجميع أو حلقة أو طالب) استدعِ send_parent_whatsapp_message.',
+          '- بعد تجهيز المعاينة أخبر المستخدم بإيجاز أنه يمكنه مراجعة الرسالة أو تعديلها في البطاقة الظاهرة ثم الضغط على زر «تأكيد وإرسال الآن».',
         ].join('\n')
       : '';
 
@@ -2651,6 +3011,39 @@ async function tryInstantAssistantPaths(params: {
   return null;
 }
 
+export async function executeConfirmedWhatsappAction(
+  action: PendingWhatsappAction,
+  actor: { role: 'sheikh' | 'team'; userId?: number | null; label: string }
+): Promise<{ ok: boolean; summary: string; details?: Record<string, unknown> }> {
+  if (action.kind === 'group') {
+    const res = await executeSheikhTool(
+      'send_whatsapp_group_message',
+      { message: action.message },
+      { ...actor, confirmWhatsappDispatch: true }
+    );
+    return {
+      ok: res.actionLog.ok,
+      summary: res.actionLog.summary,
+      details: res.result,
+    };
+  }
+  const res = await executeSheikhTool(
+    'send_parent_whatsapp_message',
+    {
+      targetType: action.targetType || 'all_parents',
+      studentIdentifier: action.studentIdentifier,
+      groupName: action.groupName,
+      message: action.message,
+    },
+    { ...actor, confirmWhatsappDispatch: true }
+  );
+  return {
+    ok: res.actionLog.ok,
+    summary: res.actionLog.summary,
+    details: res.result,
+  };
+}
+
 export async function askQuranAssistant(params: {
   prompt: string;
   userRole: 'student' | 'teacher' | 'sheikh' | 'team';
@@ -2663,6 +3056,7 @@ export async function askQuranAssistant(params: {
   model: string;
   actionsExecuted: ExecutedAIAction[];
   recitation?: QuranRecitationPayload | null;
+  pendingWhatsapp?: PendingWhatsappAction | null;
 }> {
   const settings = await getPlatformAiSettings();
 
@@ -2706,7 +3100,7 @@ export async function askQuranAssistant(params: {
   const activeTools = ctx.looksLikePlatformAdminCmd
     ? [{ functionDeclarations: SHEIKH_TOOL_DECLARATIONS }]
     : ctx.looksLikeParentWhatsappCmd
-    ? [{ functionDeclarations: [SEND_PARENT_WHATSAPP_TOOL] }]
+    ? [{ functionDeclarations: [SEND_PARENT_WHATSAPP_TOOL, SEND_WHATSAPP_GROUP_TOOL] }]
     : ctx.looksLikeRecitation
     ? [{ functionDeclarations: [PLAY_QURAN_RECITATION_TOOL] }]
     : undefined;
@@ -2716,6 +3110,7 @@ export async function askQuranAssistant(params: {
     model: string;
     actionsExecuted: ExecutedAIAction[];
     recitation?: QuranRecitationPayload | null;
+    pendingWhatsapp?: PendingWhatsappAction | null;
   }> => {
     if (attempt.delayMs > 0) {
       await new Promise((r) => setTimeout(r, attempt.delayMs));
@@ -2724,6 +3119,7 @@ export async function askQuranAssistant(params: {
     const contents = buildAlternatingContents(params.history, params.prompt, params.image);
     const actionsExecuted: ExecutedAIAction[] = [];
     let recitationPayload: QuranRecitationPayload | null = null;
+    let pendingWhatsapp: PendingWhatsappAction | null = null;
     let lastSentWhatsappMessage: string | null = null;
     let reply = '';
 
@@ -2842,7 +3238,8 @@ export async function askQuranAssistant(params: {
             onlyRecitationCalled = false;
             const allowToolExecution =
               ctx.canExecuteSheikhCommands ||
-              (ctx.canSendParentWhatsapp && toolName === 'send_parent_whatsapp_message');
+              (ctx.canSendParentWhatsapp &&
+                (toolName === 'send_parent_whatsapp_message' || toolName === 'send_whatsapp_group_message'));
             if (!allowToolExecution) {
               functionResponseParts.push({
                 functionResponse: {
@@ -2859,7 +3256,11 @@ export async function askQuranAssistant(params: {
               userId: params.userId,
               label: params.userLabel,
               allowPointsModification: ctx.allowPointsModification,
+              confirmWhatsappDispatch: false,
             });
+            if (execRes.pendingWhatsapp) {
+              pendingWhatsapp = execRes.pendingWhatsapp;
+            }
             if (toolName === 'send_parent_whatsapp_message') {
               const maybeMsg = (execRes.result as Record<string, unknown> | undefined)?.messageSent;
               if (typeof maybeMsg === 'string' && maybeMsg.trim()) {
@@ -2890,6 +3291,18 @@ export async function askQuranAssistant(params: {
                 ? `إليكم تلاوة متصلة للآية (${recitationPayload.fromAyah}) من سورة ${recitationPayload.surahName} بصوت ${recitationPayload.tracks.length} قارئاً متتاليين (${recitationPayload.reciterName}):`
                 : `إليكم تلاوة متصلة متنوعة لكل آية بصوت قارئ — سورة ${recitationPayload.surahName} (${rangeDesc}) · ${recitationPayload.reciterName}:`
               : `إليكم تلاوة فضيلة ${recitationPayload.reciterName} — سورة ${recitationPayload.surahName} (${rangeDesc}):`;
+            break;
+          }
+
+          if (pendingWhatsapp) {
+            reply =
+              pendingWhatsapp.kind === 'group'
+                ? '📝 جهّزتُ لك رسالة واتساب لجروب المنصة الرئيسي. راجعها أو عدّلها في البطاقة بالأسفل ثم اضغط «تأكيد وإرسال الآن».'
+                : `📝 جهّزتُ لك رسالة واتساب مخصصة إلى *${pendingWhatsapp.targetLabel}* (${pendingWhatsapp.recipientCount} رقم${
+                    pendingWhatsapp.sharedFamilyPhonesCount
+                      ? ` — مع دمج الإخوة في ${pendingWhatsapp.sharedFamilyPhonesCount} أسرة`
+                      : ''
+                  }). يمكنك تعديل النص في البطاقة بالأسفل ثم الضغط على «تأكيد وإرسال الآن».`;
             break;
           }
 
@@ -2933,7 +3346,7 @@ export async function askQuranAssistant(params: {
       }
 
       clearModelCooldown(attempt.model);
-      return { reply, model: attempt.model, actionsExecuted, recitation: recitationPayload };
+      return { reply, model: attempt.model, actionsExecuted, recitation: recitationPayload, pendingWhatsapp };
     } catch (err) {
       if (actionsExecuted.length > 0) {
         return {
@@ -2941,6 +3354,7 @@ export async function askQuranAssistant(params: {
           model: attempt.model,
           actionsExecuted,
           recitation: recitationPayload,
+          pendingWhatsapp,
         };
       }
       markModelCooldown(attempt.model, String(err));
@@ -3084,6 +3498,7 @@ export async function askQuranAssistantStream(params: {
   model: string;
   actionsExecuted: ExecutedAIAction[];
   recitation?: QuranRecitationPayload | null;
+  pendingWhatsapp?: PendingWhatsappAction | null;
 }> {
   const settings = await getPlatformAiSettings();
 

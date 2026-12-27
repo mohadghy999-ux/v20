@@ -30,7 +30,6 @@ import {
   LogOut,
   Megaphone,
   Menu,
-  MessageSquareText,
   Mic,
   Plus,
   RefreshCw,
@@ -77,10 +76,10 @@ import { ChallengeCountdownBanner } from './ChallengeCountdownBanner';
 import { PreviousChallengeCtaButton, PreviousChallengeWinnersView } from './PreviousChallengeWinnersView';
 import { TopBarClock } from './TopBarClock';
 import { ChangePasswordCard } from './ChangePasswordCard';
+import { NotificationCenter } from './NotificationCenter';
 import { useLiveCast } from '../hooks/useLiveCast';
 import { useFloatingPiP } from '../hooks/useFloatingPiP';
 import { LiveCastControl } from './LiveCastControl';
-import { NotificationCenter } from './NotificationCenter';
 import { ParentPhoneNotice } from './ParentPhoneNotice';
 import {
   FATHER_PHONE_LABEL,
@@ -111,9 +110,6 @@ const AccountSwitcherModal = lazy(() =>
 );
 const TelegramReportsPanel = lazy(() =>
   import('./TelegramReportsPanel').then((m) => ({ default: m.TelegramReportsPanel }))
-);
-const AbsenceExcusesPanel = lazy(() =>
-  import('./AbsenceExcusesPanel').then((m) => ({ default: m.AbsenceExcusesPanel }))
 );
 
 function getClientAcademyDateCairo(): string {
@@ -186,7 +182,6 @@ type AdminSection =
   | 'rewards'
   | 'points'
   | 'attendance'
-  | 'excuses'
   | 'support'
   | 'registration'
   | 'groups'
@@ -211,7 +206,6 @@ const VALID_ADMIN_SECTIONS = new Set<AdminSection>([
   'rewards',
   'points',
   'attendance',
-  'excuses',
   'support',
   'registration',
   'groups',
@@ -237,7 +231,6 @@ const ADMIN_SECTION_LABELS: Record<AdminSection, string> = {
   rewards: 'الجوائز والمكافآت',
   points: 'إدارة النقاط',
   attendance: 'إدارة الحضور والغياب',
-  excuses: 'أعذار الغياب',
   support: 'محادثات دعم الطلاب',
   registration: 'إدارة التسجيل',
   groups: 'إدارة الحلقات والتسميع',
@@ -494,7 +487,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [maintenanceToggling, setMaintenanceToggling] = useState(false);
   const [showTourVideo, setShowTourVideo] = useState(false);
   const [showSwitcher, setShowSwitcher] = useState(false);
-  const [unreadExcusesCount, setUnreadExcusesCount] = useState(0);
   const [telegramStatus, setTelegramStatus] = useState<WhatsappBridgeStatusPayload | null>(null);
   const [sendingTelegramStudentId, setSendingTelegramStudentId] = useState<number | null>(null);
   const [sendingTelegramDailyAbsence, setSendingTelegramDailyAbsence] = useState(false);
@@ -882,30 +874,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       void loadTelegramStatus();
     }
   }, [isTeacher, section, loadTelegramStatus]);
-
-  useEffect(() => {
-    if (isTeacher) return;
-    let active = true;
-    const loadExcusesBadge = async () => {
-      try {
-        const res = await apiRequest<{ unreadCount: number }>('/api/admin/absence-excuses');
-        if (active && typeof res.unreadCount === 'number') {
-          setUnreadExcusesCount(res.unreadCount);
-        }
-      } catch {
-        // Ignore transient polling errors
-      }
-    };
-    void loadExcusesBadge();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void loadExcusesBadge();
-    }, 10_000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [isTeacher, realtimeTick]);
 
   // Periodically tick due scheduled Telegram/auto-absence jobs while staff/admin dashboard is open
   useEffect(() => {
@@ -2017,15 +1985,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'rewards', label: isTeacher ? 'الجوائز والفائزون' : 'الجوائز والمكافآت', icon: <Gift className="h-4 w-4" /> },
     { id: 'points', label: 'إدارة النقاط', icon: <Award className="h-4 w-4" /> },
     { id: 'attendance', label: 'إدارة الحضور والغياب', icon: <CalendarCheck className="h-4 w-4" /> },
-    ...(isTeacher
-      ? []
-      : [
-          {
-            id: 'excuses' as AdminSection,
-            label: unreadExcusesCount > 0 ? `أعذار الغياب (${unreadExcusesCount})` : 'أعذار الغياب',
-            icon: <MessageSquareText className="h-4 w-4" />,
-          },
-        ]),
     ...(isTeacher ? [] : [{ id: 'support' as AdminSection, label: 'محادثات دعم الطلاب', icon: <LifeBuoy className="h-4 w-4" /> }]),
     { id: 'ai_management', label: 'إدارة المساعد الذكي', icon: <Bot className="h-4 w-4" /> },
     ...(isTeacher ? [] : [{ id: 'telegram_reports' as AdminSection, label: 'الربط والتقارير', icon: <Send className="h-4 w-4" /> }]),
@@ -2102,26 +2061,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
             <PWAInstallButton />
             <NotificationCenter
-              session={session}
-              isPrimary
               realtimeTick={realtimeTick}
               onNavigate={(link) => {
-                if (link === 'excuses' && !isTeacher) {
-                  setSection('excuses');
-                  setMobileMenuOpen(false);
-                } else if (VALID_ADMIN_SECTIONS.has(link as AdminSection)) {
-                  if (link === 'telegram_reports' && isTeacher) return;
-                  setSection(link as AdminSection);
-                  setMobileMenuOpen(false);
-                }
+                if (link === 'support') setSection('support');
+                else if (link === 'community') setSection('community');
+                else if (link === 'rewards') setSection('rewards');
               }}
             />
             {!isTeacher && (
               <button
                 type="button"
                 onClick={() => setShowNotifModal(true)}
-                className="el-btn-press relative rounded-full border border-slate-200/80 bg-white p-2 text-amber-600 shadow-xs hover:bg-amber-50 cursor-pointer"
-                title="إرسال إشعار للطلاب أو المعلمين"
+                className="el-btn-press relative rounded-full border border-slate-200/80 bg-white p-2 text-amber-500 shadow-xs hover:bg-amber-50 cursor-pointer"
+                title="إرسال إشعار جماعي"
               >
                 <Megaphone className="h-4 w-4" />
               </button>
@@ -4688,8 +4640,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="rounded-[28px] border-2 border-sky-200 bg-gradient-to-b from-sky-50/70 via-white to-white p-5 sm:p-6 shadow-[0_16px_40px_-14px_rgba(0,168,232,0.25)] space-y-6">
                         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-100 pb-4">
                           <div className="flex items-center gap-3">
-                            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#00A8E8] text-white font-extrabold">
-                              {draftCh ? '2' : '1'}
+                            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#00A8E8] text-white font-extrabold shadow-xs">
+                              {draftCh ? '2' : <Hourglass className="h-4 w-4 animate-wiggle" />}
                             </span>
                             <div>
                               <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
@@ -4917,8 +4869,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="el-card-hover rounded-[26px] border border-orange-200/80 bg-gradient-to-l from-orange-50/70 via-white to-amber-50/50 p-5 sm:p-6 shadow-[0_8px_28px_-12px_rgba(234,88,12,0.18)] space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-4">
                         <div className="flex items-center gap-3">
-                          <div className="animate-float-slow flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-l from-[#FB923C] to-[#DC2626] text-white shadow-xs">
-                            <Hourglass className="h-5 w-5" />
+                          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-l from-[#FB923C] to-[#DC2626] text-white shadow-xs">
+                            <Hourglass className="h-5 w-5 animate-wiggle" />
                           </div>
                           <div>
                             <h2 className="text-base font-extrabold text-slate-900">
@@ -4984,7 +4936,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {canManageRewards && (
                         <div className="rounded-2xl border border-orange-100 bg-white/90 p-4 space-y-3">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-extrabold text-slate-700">تعديل سريع لمدة التحدي الحالي:</span>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
+                              <Clock className="h-4 w-4 text-orange-500 animate-wiggle" />
+                              تعديل سريع لمدة التحدي الحالي:
+                            </span>
                             {[3, 7, 15, 30].map((days) => (
                               <button
                                 key={days}
@@ -6107,16 +6062,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                   <ChangePasswordCard onSuccess={(msg) => showSuccess(msg)} />
                 </div>
-              )}
-
-              {/* ABSENCE EXCUSES (META WHATSAPP CLOUD API REPLIES) */}
-              {section === 'excuses' && !isTeacher && (
-                <Suspense fallback={<div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">جاري تحميل أعذار الغياب...</div>}>
-                  <AbsenceExcusesPanel
-                    realtimeTick={realtimeTick}
-                    onUnreadChange={setUnreadExcusesCount}
-                  />
-                </Suspense>
               )}
 
               {/* TELEGRAM BOT LINKING & AUTOMATED REPORTS */}

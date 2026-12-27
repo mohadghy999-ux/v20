@@ -2,8 +2,8 @@ import { db, logAudit, logTechnical } from './db.ts';
 import { getAcademyDateString, getCairoHourMinute } from './security.ts';
 import { broadcastNotificationToRoles, broadcastNotificationToUser } from './realtime.ts';
 import { getAcademyDayStatus } from './reports.ts';
-import { roundToOneDecimal } from './wirdScoring.ts';
 import { triggerInstantAbsenceWhatsappInBackground } from './whatsappBridge.ts';
+import { roundToOneDecimal } from './wirdScoring.ts';
 
 export interface PointsSummary {
   balance: number;
@@ -114,8 +114,8 @@ export async function getStudentPointsSummary(studentId: number): Promise<Points
 }
 
 export async function createNotification(params: {
-  userId?: number | null;
-  targetRole?: string | null;
+  userId: number;
+  targetRole?: string;
   roleTarget?: string | null;
   title: string;
   body: string;
@@ -123,78 +123,71 @@ export async function createNotification(params: {
   link?: string | null;
 }): Promise<void> {
   const now = new Date().toISOString();
-  const effectiveRole = params.roleTarget ?? params.targetRole ?? 'student';
-  const effectiveUserId = params.userId ?? null;
-  const effectiveLink = params.link ?? null;
-  const effectiveType = params.type ?? 'info';
-
+  const effectiveRoleTarget = params.roleTarget ?? params.targetRole ?? 'student';
   const info = await db.run(
     `INSERT INTO notifications (user_id, target_role, role_target, title, body, type, link, is_read, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-    effectiveUserId,
-    effectiveRole,
-    effectiveRole,
+    params.userId,
+    effectiveRoleTarget,
+    effectiveRoleTarget,
     params.title,
     params.body,
-    effectiveType,
-    effectiveLink,
+    params.type ?? 'info',
+    params.link ?? null,
     now
   );
 
-  const payload = {
+  broadcastNotificationToUser(params.userId, {
     id: info.lastInsertRowid,
-    user_id: effectiveUserId,
-    target_role: effectiveRole,
-    role_target: effectiveRole,
+    user_id: params.userId,
+    target_role: effectiveRoleTarget,
+    role_target: effectiveRoleTarget,
     title: params.title,
     body: params.body,
-    type: effectiveType,
-    link: effectiveLink,
+    type: params.type ?? 'info',
+    link: params.link ?? null,
     is_read: 0,
     created_at: now,
-  };
-
-  if (effectiveUserId) {
-    broadcastNotificationToUser(effectiveUserId, payload);
-  } else if (
-    effectiveRole === 'team' ||
-    effectiveRole === 'sheikh' ||
-    effectiveRole === 'teacher' ||
-    effectiveRole === 'student'
-  ) {
-    broadcastNotificationToRoles([effectiveRole], payload);
-  }
+  });
 }
 
-export async function notifySheikhAndTeam(params: {
+export async function notifyRoles(params: {
+  roles: Array<'sheikh' | 'team' | 'teacher' | 'student'>;
   title: string;
   body: string;
   type?: string;
   link?: string | null;
 }): Promise<void> {
-  const sheikhs = await db.all<{ id: number }>(
-    "SELECT id FROM users WHERE role = 'sheikh' AND status = 'active'"
-  );
-  for (const s of sheikhs) {
-    await createNotification({
-      userId: s.id,
-      targetRole: 'sheikh',
-      roleTarget: 'sheikh',
+  const now = new Date().toISOString();
+  const uniqueRoles = Array.from(new Set(params.roles));
+  if (uniqueRoles.length === 0) return;
+
+  for (const role of uniqueRoles) {
+    const info = await db.run(
+      `INSERT INTO notifications (user_id, target_role, role_target, title, body, type, link, is_read, created_at)
+       VALUES (NULL, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      role,
+      role,
+      params.title,
+      params.body,
+      params.type ?? 'info',
+      params.link ?? null,
+      now
+    );
+
+    broadcastNotificationToRoles([role], {
+      id: info.lastInsertRowid,
+      user_id: null,
+      target_role: role,
+      role_target: role,
       title: params.title,
       body: params.body,
       type: params.type ?? 'info',
       link: params.link ?? null,
+      is_read: 0,
+      created_at: now,
     });
   }
-  await createNotification({
-    userId: null,
-    targetRole: 'team',
-    roleTarget: 'team',
-    title: params.title,
-    body: params.body,
-    type: params.type ?? 'info',
-    link: params.link ?? null,
-  });
 }
 
 export async function markStudentAttendance(params: {
@@ -556,9 +549,9 @@ export async function markStudentAttendance(params: {
     });
   }
 
-  // Instant WhatsApp absence notification to father & mother for today's session (non-blocking & deduplicated)
   if (
     params.status === 'absent' &&
+    !params.isAuto &&
     !result.wasAlreadyAbsent &&
     params.attendanceDate === getAcademyDateString()
   ) {

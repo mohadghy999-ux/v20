@@ -99,6 +99,7 @@ export type MessagingLogJobType =
   | 'telegram_group_test'
   | 'whatsapp_daily_absence_group'
   | 'whatsapp_absence_alert'
+  | 'whatsapp_winner_alert'
   | 'whatsapp_weekly_parent_report'
   | 'whatsapp_parent_welcome'
   | 'whatsapp_ai_parent_message'

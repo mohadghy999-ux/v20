@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { db, logAudit } from './db.ts';
-import { createNotification } from './pointsAndAttendance.ts';
+import { createNotification, notifyRoles } from './pointsAndAttendance.ts';
 import { broadcastCommunityEvent } from './realtime.ts';
+import { triggerInstantWinnerWhatsappInBackground } from './whatsappBridge.ts';
 
 export interface RewardChallengeRow {
   id: number;
@@ -209,7 +210,13 @@ export async function runWeightedRewardDraw(options: {
           title: `🎉 مبارك! فزت بهدية: ${rw.title}`,
           body: `أسفر السحب العشوائي عن فوزك بهدية "${rw.title}" (${w.chancesCount} فرصة من أصل ${w.totalPoolChances}).`,
           type: 'success',
+          link: 'rewards',
         }).catch(() => undefined);
+        triggerInstantWinnerWhatsappInBackground(
+          w.studentId,
+          rw.title,
+          `reward_win:${rw.challenge_id ?? 'single'}:${rw.id}:${w.studentId}`
+        );
       }
     }
 
@@ -276,6 +283,14 @@ export async function ensureExpiredChallengesDrawn(): Promise<boolean> {
           details: `انتهى "${ch.title}" وتم السحب العشوائي التلقائي (بانتظار نشر الفائزين): ${winnerSummary}`,
         }).catch(() => undefined);
       }
+
+      await notifyRoles({
+        roles: ['sheikh', 'team', 'student'],
+        title: `انتهى تحدي: ${ch.title}`,
+        body: 'انتهت مدة التحدي وتم إجراء السحب التلقائي. سيتم إعلان أسماء الفائزين قريباً!',
+        type: 'info',
+        link: 'rewards',
+      }).catch(() => undefined);
       changed = true;
     }
 
@@ -376,8 +391,22 @@ export async function publishChallengeWinners(options: {
         title: `🎉 مبارك! فزت بهدية: ${w.reward_title}`,
         body: `تم إعلان نتائج "${ch.title}"! أسفر السحب العشوائي عن فوزك بهدية "${w.reward_title}" (${w.chances_count} فرصة من أصل ${w.total_pool_chances}).`,
         type: 'success',
+        link: 'rewards',
       }).catch(() => undefined);
+      triggerInstantWinnerWhatsappInBackground(
+        Number(w.student_id),
+        `${w.reward_title} (${ch.title})`,
+        `challenge_win:${ch.id}:${w.reward_title}:${w.student_id}`
+      );
     }
+
+    await notifyRoles({
+      roles: ['sheikh', 'team', 'teacher', 'student'],
+      title: `🏆 تم إعلان الفائزين في: ${ch.title}`,
+      body: `ظهرت نتائج الفائزين الآن (${winners.length} فائز)! اضغط للاطلاع على قائمة الفائزين وتهنئتهم.`,
+      type: 'success',
+      link: 'rewards',
+    }).catch(() => undefined);
 
     await logAudit({
       actorType: 'system',

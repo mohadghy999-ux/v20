@@ -1,381 +1,273 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CheckCheck, MessageCircle, Volume2, VolumeX, X } from 'lucide-react';
-import { apiRequest, formatArabicDateTime, getImpersonationId, getMemoryToken } from '../lib/api';
-import type { AppNotification, AuthSession } from '../types';
-
-const MUTE_STORAGE_KEY = 'omara_notif_muted_v1';
-const POLL_INTERVAL_MS = 8000;
+import { Bell, CheckCheck, Volume2, VolumeX, X, Sparkles, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
+import { apiRequest, formatArabicDateTime } from '../lib/api';
+import {
+  isNotifSoundMuted,
+  playNotificationChime,
+  setNotifSoundMuted,
+  syncUnreadBadges,
+} from '../lib/notifications';
+import type { AppNotification } from '../types';
 
 interface NotificationCenterProps {
-  session: AuthSession;
-  onNavigate?: (link: string) => void;
-  onUnreadChange?: (count: number) => void;
-  /** Render the floating toast stack and play audio chime (enable on only 1 instance per page) */
-  isPrimary?: boolean;
-  /** External trigger counter when a WebSocket event arrives */
   realtimeTick?: number;
-}
-
-function playNotificationChime(): void {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    const tone = (freq: number, start: number, dur: number, gainVal: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + start);
-      gain.gain.setValueAtTime(0.0001, now + start);
-      gain.gain.exponentialRampToValueAtTime(gainVal, now + start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + start);
-      osc.stop(now + start + dur + 0.02);
-    };
-
-    // Subtle WhatsApp-inspired gentle two-note chime
-    tone(660, 0, 0.14, 0.09);
-    tone(880, 0.11, 0.22, 0.08);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => undefined);
-    }, 600);
-  } catch {
-    // Browser autoplay policy or unavailable AudioContext — silently ignore
-  }
+  onNavigate?: (link: string) => void;
+  onUnreadCountChange?: (count: number) => void;
+  compact?: boolean;
 }
 
 export const NotificationCenter: React.FC<NotificationCenterProps> = ({
-  session,
-  onNavigate,
-  onUnreadChange,
-  isPrimary = true,
   realtimeTick = 0,
+  onNavigate,
+  onUnreadCountChange,
+  compact = false,
 }) => {
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [toasts, setToasts] = useState<AppNotification[]>([]);
-  const [muted, setMuted] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(MUTE_STORAGE_KEY) === '1';
-    } catch {
-      return false;
+  const [muted, setMuted] = useState<boolean>(() => isNotifSoundMuted());
+  const [toast, setToast] = useState<AppNotification | null>(null);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const lastSeenMaxIdRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showArrivalToast = useCallback((item: AppNotification) => {
+    setToast(item);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
     }
-  });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 5500);
+  }, []);
 
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const initializedRef = useRef(false);
-  const seenIdsRef = useRef<Set<number>>(new Set());
-  const mutedRef = useRef(muted);
-  mutedRef.current = muted;
-
-  const toggleMute = () => {
-    setMuted((prev) => {
-      const next = !prev;
+  const loadNotifications = useCallback(
+    async (isInitial = false) => {
       try {
-        localStorage.setItem(MUTE_STORAGE_KEY, next ? '1' : '0');
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-  };
+        const res = await apiRequest<{
+          notifications: AppNotification[];
+          unreadCount: number;
+        }>('/api/notifications?limit=35');
 
-  const pushIncomingToast = useCallback(
-    (item: AppNotification) => {
-      if (!isPrimary) return;
-      setToasts((prev) => {
-        if (prev.some((t) => t.id === item.id)) return prev;
-        return [item, ...prev].slice(0, 3);
-      });
-      if (!mutedRef.current) {
-        playNotificationChime();
+        const list = Array.isArray(res.notifications) ? res.notifications : [];
+        const nextUnread = Number(res.unreadCount || 0);
+        setNotifications(list);
+        setUnreadCount(nextUnread);
+        syncUnreadBadges(nextUnread);
+        onUnreadCountChange?.(nextUnread);
+
+        const maxId = list.reduce((acc, n) => (n.id > acc ? n.id : acc), 0);
+        if (!isInitial && lastSeenMaxIdRef.current !== null && maxId > lastSeenMaxIdRef.current) {
+          const newest = list.find((n) => n.id > (lastSeenMaxIdRef.current || 0) && !n.is_read);
+          if (newest) {
+            playNotificationChime();
+            showArrivalToast(newest);
+          }
+        }
+        lastSeenMaxIdRef.current = maxId;
+      } catch {
+        // Silent background polling
       }
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== item.id));
-      }, 6500);
     },
-    [isPrimary]
+    [onUnreadCountChange, showArrivalToast]
   );
 
-  const fetchNotifications = useCallback(async () => {
-    try {
-      const res = await apiRequest<{ notifications: AppNotification[]; unreadCount: number }>(
-        '/api/notifications',
-        { timeoutMs: 8000 }
-      );
-      const list = Array.isArray(res.notifications) ? res.notifications : [];
-      const count = typeof res.unreadCount === 'number' ? res.unreadCount : list.filter((n) => !n.is_read).length;
-
-      if (!initializedRef.current) {
-        initializedRef.current = true;
-        seenIdsRef.current = new Set(list.map((n) => n.id));
-      } else {
-        const freshUnread = list.filter((n) => !n.is_read && !seenIdsRef.current.has(n.id));
-        for (const item of list) {
-          seenIdsRef.current.add(item.id);
-        }
-        if (freshUnread.length > 0 && isPrimary) {
-          pushIncomingToast(freshUnread[0]);
-        }
-      }
-
-      setNotifications(list);
-      setUnreadCount(count);
-      onUnreadChange?.(count);
-    } catch {
-      // Silently ignore transient polling errors
-    }
-  }, [isPrimary, onUnreadChange, pushIncomingToast]);
-
-  // Initial fetch + 8-second polling
   useEffect(() => {
-    initializedRef.current = false;
-    seenIdsRef.current.clear();
-    void fetchNotifications();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void fetchNotifications();
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [session.role, session.user?.id, fetchNotifications]);
+    void loadNotifications(true);
+    const interval = window.setInterval(() => {
+      void loadNotifications(false);
+    }, 9000);
+    return () => {
+      window.clearInterval(interval);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, [loadNotifications]);
 
-  // Refresh whenever parent realtimeTick increments
   useEffect(() => {
     if (realtimeTick > 0) {
-      void fetchNotifications();
+      void loadNotifications(false);
     }
-  }, [realtimeTick, fetchNotifications]);
+  }, [realtimeTick, loadNotifications]);
 
-  // Direct WebSocket listener for instant WhatsApp-style push (primary instance only)
-  useEffect(() => {
-    if (!isPrimary) return;
-    const token = getMemoryToken();
-    if (!token) return;
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    let ws: WebSocket | null = null;
-    let closed = false;
-
-    try {
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-      ws.onopen = () => {
-        ws?.send(
-          JSON.stringify({
-            type: 'auth',
-            token,
-            kind: session.kind,
-            impersonateId: getImpersonationId(),
-          })
-        );
-      };
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string; payload?: AppNotification };
-          if (msg.type === 'notification:new' && msg.payload && typeof msg.payload.id === 'number') {
-            const incoming = msg.payload;
-            if (!seenIdsRef.current.has(incoming.id)) {
-              seenIdsRef.current.add(incoming.id);
-              setNotifications((prev) => {
-                if (prev.some((n) => n.id === incoming.id)) return prev;
-                const next = [incoming, ...prev].slice(0, 40);
-                const nextUnread = next.filter((n) => !n.is_read).length;
-                setUnreadCount(nextUnread);
-                onUnreadChange?.(nextUnread);
-                return next;
-              });
-              pushIncomingToast(incoming);
-            }
-          }
-        } catch {
-          // Ignore malformed WS payloads
-        }
-      };
-    } catch {
-      // Polling fallback handles everything cleanly
-    }
-
-    return () => {
-      closed = true;
-      if (ws && !closed) ws.close();
-      ws?.close();
-    };
-  }, [isPrimary, session.kind, session.user?.id, onUnreadChange, pushIncomingToast]);
-
-  // Close dropdown on outside click
   useEffect(() => {
     if (!open) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
+    const handleOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
   }, [open]);
 
-  const handleMarkOneRead = async (item: AppNotification) => {
-    setNotifications((prev) => {
-      const next = prev.map((n) => (n.id === item.id ? { ...n, is_read: 1 } : n));
-      const nextUnread = next.filter((n) => !n.is_read).length;
-      setUnreadCount(nextUnread);
-      onUnreadChange?.(nextUnread);
-      return next;
-    });
-    setToasts((prev) => prev.filter((t) => t.id !== item.id));
-    await apiRequest(`/api/notifications/${item.id}/read`, { method: 'POST' }).catch(() => undefined);
-    setOpen(false);
-    if (item.link) {
-      onNavigate?.(item.link);
-    } else if (session.role === 'student') {
-      onNavigate?.('notifications');
+  const handleMarkRead = async (item: AppNotification) => {
+    if (!item.is_read) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, is_read: 1 } : n))
+      );
+      setUnreadCount((prev) => {
+        const next = Math.max(0, prev - 1);
+        syncUnreadBadges(next);
+        onUnreadCountChange?.(next);
+        return next;
+      });
+      await apiRequest(`/api/notifications/${item.id}/read`, { method: 'POST' }).catch(() => undefined);
+    }
+    if (item.link && onNavigate) {
+      onNavigate(item.link);
+      setOpen(false);
+      setToast(null);
     }
   };
 
   const handleMarkAllRead = async () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })));
     setUnreadCount(0);
-    onUnreadChange?.(0);
+    syncUnreadBadges(0);
+    onUnreadCountChange?.(0);
     await apiRequest('/api/notifications/read-all', { method: 'POST' }).catch(() => undefined);
   };
 
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    setNotifSoundMuted(next);
+    if (!next) {
+      playNotificationChime();
+    }
+  };
+
+  const renderTypeIcon = (type: string) => {
+    if (type === 'success') return <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />;
+    if (type === 'warning') return <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />;
+    if (type === 'error') return <AlertTriangle className="h-4 w-4 text-rose-500 shrink-0" />;
+    return <Info className="h-4 w-4 text-sky-500 shrink-0" />;
+  };
+
   return (
-    <>
-      <div className="relative" ref={panelRef}>
-        <button
-          type="button"
-          onClick={() => {
-            setOpen((prev) => !prev);
-            if (!open) void fetchNotifications();
-          }}
-          className="el-btn-press relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/90 bg-white text-slate-700 shadow-xs hover:bg-emerald-50 hover:text-emerald-700 cursor-pointer"
-          aria-label="الإشعارات"
-          title="الإشعارات والتنبيهات الفورية"
-        >
-          <Bell className="h-4 w-4" />
-          {unreadCount > 0 && (
-            <span className="absolute -top-1 -right-1 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-extrabold text-white shadow-sm ring-2 ring-white">
-              {unreadCount > 99 ? '99+' : unreadCount}
-            </span>
-          )}
-        </button>
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`el-btn-press relative inline-flex items-center justify-center rounded-full border border-slate-200/80 bg-white ${
+          compact ? 'p-1.5' : 'p-2'
+        } text-slate-700 shadow-xs hover:bg-sky-50 hover:text-sky-700 cursor-pointer`}
+        title="الإشعارات"
+        aria-label="الإشعارات"
+      >
+        <Bell className={`${compact ? 'h-4 w-4' : 'h-4 w-4'} ${unreadCount > 0 ? 'animate-wiggle text-sky-600' : ''}`} />
+        {unreadCount > 0 && (
+          <span className="absolute -top-1.5 -left-1.5 flex min-w-[19px] h-[19px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-extrabold text-white shadow-sm ring-2 ring-white tabular-nums">
+            {unreadCount > 99 ? '99+' : unreadCount}
+          </span>
+        )}
+      </button>
 
-        {open && (
-          <div
-            className="fixed sm:absolute left-3 right-3 sm:left-0 sm:right-auto top-16 sm:top-11 z-50 sm:w-96 rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
-            dir="rtl"
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-emerald-50/60 px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-emerald-700" />
-                <span className="text-sm font-extrabold text-slate-900">الإشعارات</span>
-                {unreadCount > 0 && (
-                  <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                    {unreadCount} جديد
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                  title={muted ? 'تشغيل صوت الإشعارات' : 'كتم صوت الإشعارات'}
-                >
-                  {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-500" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-600" />}
-                  <span className="hidden sm:inline">{muted ? 'صامت' : 'الصوت'}</span>
-                </button>
-                {unreadCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleMarkAllRead()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                  >
-                    <CheckCheck className="h-3.5 w-3.5" />
-                    الكل مقروء
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-              {notifications.length === 0 ? (
-                <div className="px-4 py-8 text-center text-xs text-slate-500">
-                  لا توجد إشعارات حالياً. ستظهر هنا جميع التنبيهات وردود أولياء الأمور فوراً.
-                </div>
-              ) : (
-                notifications.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => void handleMarkOneRead(n)}
-                    className={`w-full text-right px-4 py-3 transition hover:bg-emerald-50/50 cursor-pointer ${
-                      !n.is_read ? 'bg-emerald-50/35' : 'bg-white'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {!n.is_read && <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />}
-                        <span className={`text-xs font-extrabold truncate ${!n.is_read ? 'text-slate-900' : 'text-slate-700'}`}>
-                          {n.title}
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-slate-400 shrink-0">
-                        {formatArabicDateTime(n.created_at)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600 line-clamp-2">{n.body}</p>
-                  </button>
-                ))
+      {open && (
+        <div className="fixed inset-x-3 top-16 z-50 sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-2 sm:w-96 rounded-3xl border border-slate-200 bg-white shadow-[0_20px_50px_-12px_rgba(15,23,42,0.22)] overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-gradient-to-l from-sky-50 to-white px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-sky-600" />
+              <span className="text-sm font-extrabold text-slate-900">الإشعارات</span>
+              {unreadCount > 0 && (
+                <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                  {unreadCount} غير مقروء
+                </span>
               )}
             </div>
-          </div>
-        )}
-      </div>
-
-      {/* WhatsApp-Style Floating Toast Banner */}
-      {isPrimary && toasts.length > 0 && (
-        <div
-          className="fixed bottom-4 left-4 z-[70] flex w-[min(92vw,360px)] flex-col gap-2.5 pointer-events-none"
-          dir="rtl"
-        >
-          {toasts.map((toast) => (
-            <div
-              key={toast.id}
-              className="pointer-events-auto flex items-start gap-3 rounded-2xl border border-emerald-200 bg-white p-3.5 shadow-[0_14px_38px_-10px_rgba(16,185,129,0.35)] border-r-4 border-r-emerald-500 animate-in fade-in slide-in-from-left-4"
-            >
+            <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => void handleMarkOneRead(toast)}
-                className="flex flex-1 items-start gap-2.5 text-right min-w-0 cursor-pointer"
+                onClick={toggleMute}
+                className={`rounded-lg p-1.5 text-xs transition cursor-pointer ${
+                  muted ? 'bg-slate-100 text-slate-400' : 'bg-sky-100/70 text-sky-700 hover:bg-sky-100'
+                }`}
+                title={muted ? 'تشغيل صوت الإشعارات' : 'كتم صوت الإشعارات'}
               >
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xs">
-                  <MessageCircle className="h-4 w-4" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-extrabold text-slate-900 truncate">{toast.title}</div>
-                  <div className="mt-0.5 text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                    {toast.body}
-                  </div>
-                  <div className="mt-1 text-[10px] font-bold text-emerald-700">اضغط للفتح الآن</div>
-                </div>
+                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
               </button>
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleMarkAllRead()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                  title="تحديد الكل كمقروء"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  قراءة الكل
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                onClick={() => setOpen(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
                 aria-label="إغلاق"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-          ))}
+          </div>
+
+          <div className="max-h-[60vh] sm:max-h-96 overflow-y-auto divide-y divide-slate-100">
+            {notifications.length === 0 ? (
+              <div className="px-5 py-10 text-center space-y-2">
+                <Bell className="h-8 w-8 mx-auto text-slate-300" />
+                <p className="text-xs font-bold text-slate-500">لا توجد إشعارات حالياً.</p>
+              </div>
+            ) : (
+              notifications.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => void handleMarkRead(item)}
+                  className={`w-full text-right px-4 py-3 transition flex items-start gap-2.5 cursor-pointer ${
+                    item.is_read ? 'bg-white hover:bg-slate-50' : 'bg-sky-50/70 hover:bg-sky-50'
+                  }`}
+                >
+                  <div className="mt-0.5">{renderTypeIcon(item.type)}</div>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-xs ${item.is_read ? 'font-bold text-slate-700' : 'font-extrabold text-slate-950'} truncate`}>
+                        {item.title}
+                      </span>
+                      {!item.is_read && <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed line-clamp-2">{item.body}</p>
+                    <div className="text-[10px] text-slate-400">{formatArabicDateTime(item.created_at)}</div>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
         </div>
       )}
-    </>
+
+      {/* Floating Arrival Toast */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-4 left-4 right-4 sm:right-auto sm:w-96 z-50 rounded-2xl border border-sky-200 bg-white p-3.5 shadow-[0_18px_40px_-10px_rgba(15,23,42,0.28)] flex items-start gap-3 animate-fade-up"
+        >
+          <div className="mt-0.5 rounded-xl bg-sky-50 p-2">{renderTypeIcon(toast.type)}</div>
+          <button
+            type="button"
+            onClick={() => void handleMarkRead(toast)}
+            className="min-w-0 flex-1 text-right cursor-pointer"
+          >
+            <div className="text-xs font-extrabold text-slate-900 truncate">{toast.title}</div>
+            <div className="mt-0.5 text-[11px] text-slate-600 line-clamp-2">{toast.body}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer shrink-0"
+            aria-label="إغلاق التنبيه"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+    </div>
   );
 };

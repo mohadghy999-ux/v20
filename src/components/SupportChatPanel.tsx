@@ -93,6 +93,7 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
   }, [loadConversations, realtimeTick]);
 
   useEffect(() => {
+    setError(null);
     if (selectedId) {
       loadThread(selectedId);
     } else {
@@ -157,8 +158,8 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
       setNewBody('');
       setNewAtts([]);
       setSelectedId(res.conversationId);
-      await loadConversations();
-      await loadThread(res.conversationId);
+      void loadConversations().catch(() => undefined);
+      void loadThread(res.conversationId).catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إرسال التذكرة.');
     } finally {
@@ -169,22 +170,33 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedId) return;
-    if (!replyBody.trim() && attachments.length === 0) return;
+    const cleanBody = replyBody.trim();
+    if (!cleanBody && attachments.length === 0) return;
 
     setError(null);
     setSending(true);
     try {
-      await apiRequest(`/api/support/conversations/${selectedId}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({
-          body: replyBody,
-          attachments,
-        }),
-      });
+      const res = await apiRequest<{ message?: SupportMessage }>(
+        `/api/support/conversations/${selectedId}/messages`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            body: cleanBody,
+            attachments,
+          }),
+        }
+      );
       setReplyBody('');
       setAttachments([]);
-      await loadThread(selectedId);
-      await loadConversations();
+      if (res?.message) {
+        const saved = res.message;
+        setMessages((prev) => (prev.some((m) => m.id === saved.id) ? prev : [...prev, saved]));
+      }
+      // Refresh thread & sidebar silently so a transient reload glitch never displays an error after sending succeeded
+      void loadConversations().catch(() => undefined);
+      if (!res?.message) {
+        void loadThread(selectedId).catch(() => undefined);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إرسال الرسالة.');
     } finally {
@@ -194,13 +206,14 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
 
   const handleToggleStatus = async (nextStatus: 'open' | 'resolved') => {
     if (!selectedId) return;
+    setError(null);
     try {
       await apiRequest(`/api/support/conversations/${selectedId}`, {
         method: 'PATCH',
         body: JSON.stringify({ status: nextStatus }),
       });
-      await loadThread(selectedId);
-      await loadConversations();
+      setSelectedConv((prev) => (prev ? { ...prev, status: nextStatus } : prev));
+      void loadConversations().catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحديث الحالة.');
     }
@@ -208,13 +221,14 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
 
   const handleAssign = async () => {
     if (!selectedId) return;
+    setError(null);
     try {
       await apiRequest(`/api/support/conversations/${selectedId}`, {
         method: 'PATCH',
         body: JSON.stringify({ assignedTo: assigneeInput }),
       });
-      await loadThread(selectedId);
-      await loadConversations();
+      setSelectedConv((prev) => (prev ? { ...prev, assigned_to: assigneeInput } : prev));
+      void loadConversations().catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تعيين المسؤول.');
     }
@@ -223,13 +237,14 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
   const handleAddInternalNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedId || !noteInput.trim()) return;
+    setError(null);
     try {
       await apiRequest(`/api/support/conversations/${selectedId}/notes`, {
         method: 'POST',
         body: JSON.stringify({ note: noteInput }),
       });
       setNoteInput('');
-      await loadThread(selectedId);
+      void loadThread(selectedId).catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر حفظ الملاحظة.');
     }
