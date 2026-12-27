@@ -1327,6 +1327,34 @@ export function buildParentWinnerAlertMessage(studentName: string, awardTitle: s
 
 const absenceAlertInFlight = new Set<string>();
 const winnerAlertInFlight = new Set<string>();
+const khatmahAlertInFlight = new Set<string>();
+
+export function buildJuzCongratsMessage(studentName: string, juzLabel: string): string {
+  const safeName = String(studentName || 'الطالب').trim() || 'الطالب';
+  const safeJuz = String(juzLabel || 'جزء من كتاب الله').trim() || 'جزء من كتاب الله';
+  return [
+    'مبارك عليكم هذا الإنجاز العظيم! 🎉📖',
+    '*مكتب الشيخ عمارة السعدني رحمه الله* 🌿',
+    '',
+    `يسعدنا ويشرفنا تهنئتكم بإتمام الطالب/ة: *${safeName}*`,
+    `حفظ *${safeJuz}* من كتاب الله تعالى بفضل الله وتوفيقه 🌟`,
+    '',
+    'نسأل الله أن يبارك فيه/فيها ويثبّت القرآن في قلبه/ها، وعقبال الختمة الكاملة 🤲💚',
+  ].join('\n');
+}
+
+export function buildKhatmahCongratsMessage(studentName: string): string {
+  const safeName = String(studentName || 'الطالب').trim() || 'الطالب';
+  return [
+    'الحمد لله الذي بنعمته تتم الصالحات! 👑🎉📖',
+    '*مكتب الشيخ عمارة السعدني رحمه الله* 🌿',
+    '',
+    `بكل فخر وسرور نزفّ إليكم بشرى إتمام الطالب/ة: *${safeName}*`,
+    '*ختم القرآن الكريم كاملاً* بفضل الله ومنّته 🌟🏆',
+    '',
+    'هنيئاً لكم تاج الوقار، ونسأل الله أن يجعله/ها من أهل القرآن الذين هم أهل الله وخاصته 🤲💚',
+  ].join('\n');
+}
 
 async function dispatchBulkToParentPhones(
   parentPhones: string[],
@@ -1641,6 +1669,156 @@ export function triggerInstantWinnerWhatsappInBackground(
         'warn',
         'whatsapp_winner_alert',
         'تعذر إرسال تهنئة الفوز الفورية لولي الأمر',
+        err instanceof Error ? err.message : String(err)
+      ).catch(() => undefined);
+    });
+  });
+}
+
+export async function sendKhatmahOrJuzWhatsapp(params: {
+  studentId: number;
+  type: 'juz' | 'khatmah';
+  juzNumber?: number | null;
+  juzLabel?: string | null;
+  isManual?: boolean;
+  allowDuplicate?: boolean;
+}): Promise<{ sent: boolean; alreadySent?: boolean; sentCount?: number; skippedReason?: string; error?: string }> {
+  const id = Number(params.studentId);
+  if (!Number.isInteger(id) || id <= 0) {
+    return { sent: false, skippedReason: 'معرف الطالب غير صالح.' };
+  }
+  const safeJuzNum =
+    params.type === 'juz' && Number.isInteger(Number(params.juzNumber)) && Number(params.juzNumber) >= 1 && Number(params.juzNumber) <= 30
+      ? Number(params.juzNumber)
+      : null;
+  const safeJuzLabel =
+    params.type === 'juz'
+      ? String(params.juzLabel || (safeJuzNum ? `الجزء رقم ${safeJuzNum}` : 'جزء جديد')).trim()
+      : 'ختم القرآن الكريم كاملاً';
+  const alertKey =
+    params.type === 'khatmah'
+      ? params.isManual && params.allowDuplicate
+        ? `khatmah:manual:${Date.now()}`
+        : 'khatmah:full'
+      : params.isManual && params.allowDuplicate
+      ? `juz:${safeJuzNum || safeJuzLabel}:manual:${Date.now()}`
+      : `juz:${safeJuzNum || safeJuzLabel}`;
+
+  const lockKey = `${id}:${params.type}:${safeJuzNum || safeJuzLabel}`;
+  if (khatmahAlertInFlight.has(lockKey)) {
+    return { sent: false, skippedReason: 'جاري إرسال التهنئة بالفعل.' };
+  }
+  khatmahAlertInFlight.add(lockKey);
+  let claimed = false;
+
+  try {
+    if (!params.allowDuplicate) {
+      const existing = await db.get<{ id: number }>(
+        `SELECT id FROM khatmah_whatsapp_alerts WHERE student_id = ? AND alert_key = ?`,
+        id,
+        alertKey
+      );
+      if (existing) {
+        return {
+          sent: false,
+          alreadySent: true,
+          skippedReason:
+            params.type === 'khatmah'
+              ? 'تم إرسال تهنئة الختمة الكاملة لهذا الطالب مسبقاً.'
+              : `تم إرسال تهنئة إتمام ${safeJuzLabel} لهذا الطالب مسبقاً.`,
+        };
+      }
+    }
+
+    const student = await db.get<{
+      id: number;
+      role: string;
+      full_name: string;
+      phone: string | null;
+      mother_phone: string | null;
+      parent_whatsapp: string | null;
+    }>(
+      `SELECT id, role, full_name, phone, mother_phone, parent_whatsapp FROM users WHERE id = ?`,
+      id
+    );
+    if (!student || student.role !== 'student') {
+      return { sent: false, skippedReason: 'الطالب غير موجود.' };
+    }
+
+    const parentPhones = getAllParentPhones(student);
+    if (parentPhones.length === 0) {
+      return { sent: false, skippedReason: NO_VALID_PARENT_PHONES_MESSAGE };
+    }
+
+    const settings = await getMessagingSettings();
+    if (!getEffectiveWhatsappServerUrl(settings)) {
+      return { sent: false, skippedReason: 'لم يتم ضبط رابط سيرفر الواتساب (WHATSAPP_SERVER_URL) بعد.' };
+    }
+
+    try {
+      await db.run(
+        `INSERT INTO khatmah_whatsapp_alerts (student_id, alert_key, alert_type, juz_number, is_manual, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        id,
+        alertKey,
+        params.type,
+        safeJuzNum,
+        params.isManual ? 1 : 0,
+        new Date().toISOString()
+      );
+      claimed = true;
+    } catch {
+      return {
+        sent: false,
+        alreadySent: true,
+        skippedReason: 'تم إرسال هذه التهنئة لهذا الطالب مسبقاً.',
+      };
+    }
+
+    const msg =
+      params.type === 'khatmah'
+        ? buildKhatmahCongratsMessage(student.full_name)
+        : buildJuzCongratsMessage(student.full_name, safeJuzLabel);
+
+    const dispatch = await dispatchBulkToParentPhones(parentPhones, msg, {
+      jobType: params.type === 'khatmah' ? 'whatsapp_khatmah_congrats' : 'whatsapp_juz_congrats',
+      studentId: student.id,
+      studentName: student.full_name,
+      timeoutErrorMsg: 'انتهت مهلة الاتصال بسيرفر الواتساب أثناء إرسال تهنئة الختم.',
+    });
+
+    if (!dispatch.sentOk) {
+      await db
+        .run(`DELETE FROM khatmah_whatsapp_alerts WHERE student_id = ? AND alert_key = ?`, id, alertKey)
+        .catch(() => undefined);
+      return { sent: false, error: dispatch.errReason };
+    }
+
+    return { sent: true, sentCount: dispatch.sentCount };
+  } catch (err) {
+    if (claimed) {
+      await db
+        .run(`DELETE FROM khatmah_whatsapp_alerts WHERE student_id = ? AND alert_key = ?`, id, alertKey)
+        .catch(() => undefined);
+    }
+    return { sent: false, error: err instanceof Error ? err.message : 'تعذر إرسال التهنئة.' };
+  } finally {
+    khatmahAlertInFlight.delete(lockKey);
+  }
+}
+
+export function triggerKhatmahOrJuzWhatsappInBackground(params: {
+  studentId: number;
+  type: 'juz' | 'khatmah';
+  juzNumber?: number | null;
+  juzLabel?: string | null;
+}): void {
+  setImmediate(() => {
+    void sendKhatmahOrJuzWhatsapp({ ...params, isManual: false, allowDuplicate: false }).catch((err) => {
+      void logTechnical(
+        'warn',
+        params.type === 'khatmah' ? 'whatsapp_khatmah_congrats' : 'whatsapp_juz_congrats',
+        'تعذر إرسال تهنئة ختم الجزء/الختمة تلقائياً',
         err instanceof Error ? err.message : String(err)
       ).catch(() => undefined);
     });

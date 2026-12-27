@@ -85,7 +85,7 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
         <span className="h-4 w-1 rounded-full bg-gradient-to-b from-amber-300 to-rose-400" />
       </div>
       <div
-        className={`animate-hanging-sway relative w-full max-w-[440px] rounded-[24px] px-5 py-4 text-white shadow-[0_18px_36px_-12px_rgba(234,88,12,0.42)] ${bannerGradient}`}
+        className={`animate-hanging-sway relative w-full max-w-[440px] rounded-[24px] px-3.5 py-3.5 sm:px-5 sm:py-4 text-white shadow-[0_18px_36px_-12px_rgba(234,88,12,0.42)] ${bannerGradient}`}
       >
         {challengeTitle && (
           <div className="mb-1.5 text-center">
@@ -94,11 +94,11 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
             </span>
           </div>
         )}
-        <div className="mb-3 flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold tracking-wide text-center">
+        <div className="mb-2.5 sm:mb-3 flex items-center justify-center gap-2 text-xs sm:text-sm font-extrabold tracking-wide text-center">
           <Hourglass className="h-4 w-4 shrink-0 animate-wiggle" />
           <span>{statusHeading}</span>
         </div>
-        <div className="flex items-center justify-center gap-2 font-mono-num" dir="ltr">
+        <div className="flex items-center justify-center gap-1.5 sm:gap-2 font-mono-num" dir="ltr">
           {[
             { val: cDays, label: 'يوم' },
             { val: cHours, label: 'ساعة' },
@@ -106,9 +106,9 @@ export const ChallengeCountdownBanner: React.FC<ChallengeCountdownBannerProps> =
             { val: cSecs, label: 'ثانية' },
           ].map((tile, idx) => (
             <React.Fragment key={tile.label}>
-              {idx > 0 && <span className="text-base font-extrabold text-white/75 -mt-3">:</span>}
-              <div className="flex min-w-[62px] flex-col items-center justify-center rounded-2xl bg-black/15 px-2.5 py-2 backdrop-blur-xs border border-white/15">
-                <span className="text-xl sm:text-2xl font-extrabold leading-none">{tile.val}</span>
+              {idx > 0 && <span className="text-sm sm:text-base font-extrabold text-white/75 -mt-3">:</span>}
+              <div className="flex min-w-[54px] sm:min-w-[62px] flex-col items-center justify-center rounded-2xl bg-black/15 px-2 py-1.5 sm:px-2.5 sm:py-2 backdrop-blur-xs border border-white/15">
+                <span className="text-lg sm:text-2xl font-extrabold leading-none">{tile.val}</span>
                 <span className="mt-1 text-[10px] font-bold text-white/90">{tile.label}</span>
               </div>
             </React.Fragment>

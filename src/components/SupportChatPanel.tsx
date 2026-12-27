@@ -577,14 +577,19 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
 
       {/* New Conversation Modal */}
       {showNewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
           <form
             onSubmit={handleCreateConversation}
-            className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-xl space-y-4"
+            className="animate-pop-in w-[92vw] sm:w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xl space-y-4"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">تذكرة دعم فني جديدة</h3>
-              <button type="button" onClick={() => setShowNewModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                type="button"
+                onClick={() => setShowNewModal(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                aria-label="إغلاق"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>

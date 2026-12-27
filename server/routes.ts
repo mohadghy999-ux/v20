@@ -91,8 +91,38 @@ import {
   sendWhatsappWeeklyReportsToParents,
   testSendToWhatsappGroup,
   triggerInstantWinnerWhatsappInBackground,
+  triggerKhatmahOrJuzWhatsappInBackground,
   triggerParentWelcomeMessageIfNeeded,
+  sendKhatmahOrJuzWhatsapp,
 } from './whatsappBridge.ts';
+import {
+  DEFAULT_RECITER_ID,
+  DEFAULT_REQUIRED_LAWH_LISTENS,
+  JUZ_LIST,
+  SURAH_BY_NUMBER,
+  calculateRequiredListens,
+  computeListeningStatusColor,
+  getJuzLabel,
+  normalizeReciterId,
+  parseWirdContentTitle,
+} from './quranMeta.ts';
+import {
+  BADGE_BY_KEY,
+  type BadgeKey,
+  evaluateAndAwardStudentBadges,
+  getStudentBadgesPayload,
+  recomputeListeningBlueStreak,
+  recomputePerfectRecitationStreak,
+  summarizeWirdsListening,
+  unlockBadgeIfMissing,
+} from './badgesAndStreaks.ts';
+import {
+  getAdminPeerChallengesPayload,
+  getCairoDayInfo,
+  getStudentPeerChallengePayload,
+  recordPeerChallengeEvent,
+  runPeerChallengesMaintenance,
+} from './peerChallenges.ts';
 import {
   ensureExpiredChallengesDrawn,
   getPreviousChallengesPayload,
@@ -2245,6 +2275,10 @@ export function registerRoutes(app: Express): void {
                   u.age, u.memorization_level, u.is_khatem, u.group_id, u.avatar_url, u.created_at,
                   u.parent_relation,
                   u.telegram_chat_id, u.telegram_username, u.telegram_linked_at,
+                  COALESCE(u.current_streak, 0) as current_streak,
+                  COALESCE(u.best_streak, 0) as best_streak,
+                  COALESCE(u.listening_blue_streak, 0) as listening_blue_streak,
+                  COALESCE(u.perfect_recitation_streak, 0) as perfect_recitation_streak,
                   g.name as group_name, g.schedule_days, t.full_name as teacher_name
            FROM users u
            LEFT JOIN groups g ON g.id = u.group_id
@@ -2252,8 +2286,14 @@ export function registerRoutes(app: Express): void {
            WHERE u.id = ? AND u.role = 'student'`,
           targetStudentId
         ),
-        db.get<{ ai_enabled: number; academy_name: string; rewards_challenge_end_at: string | null }>(
-          'SELECT ai_enabled, academy_name, rewards_challenge_end_at FROM platform_settings WHERE id = 1'
+        db.get<{
+          ai_enabled: number;
+          academy_name: string;
+          rewards_challenge_end_at: string | null;
+          default_reciter_id?: string | null;
+          required_lawh_listens?: number | null;
+        }>(
+          'SELECT ai_enabled, academy_name, rewards_challenge_end_at, default_reciter_id, required_lawh_listens FROM platform_settings WHERE id = 1'
         ),
         Promise.resolve({ msgSettings: null, telegramGroupChatId: '', groupInviteResult: { inviteUrl: null, groupChatId: '', source: 'disabled' as const } }),
         getStudentPointsSummary(targetStudentId),
@@ -2451,6 +2491,54 @@ export function registerRoutes(app: Express): void {
 
       void telegramContext;
 
+      const effectiveReciterId = normalizeReciterId(platformSettings?.default_reciter_id);
+      const effectiveLawhListens = Math.max(
+        1,
+        Math.min(100, Math.floor(Number(platformSettings?.required_lawh_listens || DEFAULT_REQUIRED_LAWH_LISTENS)))
+      );
+
+      const enrichedWirds = (wirds as Array<Record<string, unknown>>).map((w) => {
+        const wType: 'madi' | 'lawh' = w.wird_type === 'lawh' ? 'lawh' : 'madi';
+        const parsed = parseWirdContentTitle(String(w.content_title || ''), wType);
+        const pagesCount = Number(w.pages_count || parsed.pagesCount || 1);
+        const requiredListens = Number(
+          w.required_listens ||
+            calculateRequiredListens({
+              wirdType: wType,
+              pagesCount,
+              isRepeat: Boolean(w.is_repeat_carryover),
+              defaultLawhListens: effectiveLawhListens,
+            })
+        );
+        const completedListens = Math.max(0, Number(w.completed_listens || 0));
+        const listeningStatus = computeListeningStatusColor(completedListens, requiredListens);
+        return {
+          ...w,
+          pages_count: pagesCount,
+          required_listens: requiredListens,
+          completed_listens: completedListens,
+          listening_status: listeningStatus,
+          quran_ref: {
+            surahNumber: parsed.surahNumber,
+            surahNameAr: parsed.surahNameAr,
+            ayahFrom: parsed.ayahFrom,
+            ayahTo: parsed.ayahTo,
+            juzNumber: parsed.juzNumber,
+          },
+        };
+      });
+
+      const listeningSummary = summarizeWirdsListening(
+        enrichedWirds as Array<{
+          status?: string;
+          completed_listens?: number | null;
+          required_listens?: number | null;
+          wird_type?: 'madi' | 'lawh';
+        }>,
+        effectiveLawhListens
+      );
+      const badges = await getStudentBadgesPayload(targetStudentId);
+
       res.json({
         student,
         academyName: platformSettings?.academy_name || 'منصة الشيخ عمارة السعدني رحمه الله',
@@ -2469,7 +2557,11 @@ export function registerRoutes(app: Express): void {
         },
         points,
         memorization,
-        wirds,
+        wirds: enrichedWirds,
+        listeningSummary,
+        defaultReciterId: effectiveReciterId,
+        requiredLawhListens: effectiveLawhListens,
+        badges,
         attendance,
         assignments,
         rewards,
@@ -2479,6 +2571,558 @@ export function registerRoutes(app: Express): void {
         scheduleStatus,
         impersonated: Boolean(req.auth!.impersonation),
       });
+    })
+  );
+
+  // Cached server proxy for Quran passages (Uthmani script + reciter audio URLs from api.alquran.cloud)
+  const quranPassageCache = new Map<string, { data: unknown; expiresAt: number }>();
+
+  app.get(
+    '/api/quran/passage',
+    authenticate,
+    ah(async (req: AuthenticatedRequest, res) => {
+      const surahNum = Math.floor(Number(req.query.surah));
+      if (!Number.isInteger(surahNum) || surahNum < 1 || surahNum > 114) {
+        res.status(400).json({ error: 'رقم السورة غير صحيح (1 إلى 114).' });
+        return;
+      }
+      const surahMeta = SURAH_BY_NUMBER.get(surahNum);
+      if (!surahMeta) {
+        res.status(404).json({ error: 'السورة غير موجودة.' });
+        return;
+      }
+      const fromRaw = Math.floor(Number(req.query.from || 1));
+      const toRaw = Math.floor(Number(req.query.to || surahMeta.ayahCount));
+      const ayahFrom = Math.max(1, Math.min(surahMeta.ayahCount, Number.isFinite(fromRaw) ? fromRaw : 1));
+      const ayahTo = Math.max(ayahFrom, Math.min(surahMeta.ayahCount, Number.isFinite(toRaw) ? toRaw : surahMeta.ayahCount));
+
+      // Keep single payload reasonably bounded for mobile streaming
+      const cappedTo = Math.min(ayahTo, ayahFrom + 59);
+
+      const ps = await db.get<{ default_reciter_id?: string | null }>(
+        'SELECT default_reciter_id FROM platform_settings WHERE id = 1'
+      );
+      const reciterId = normalizeReciterId(req.query.reciter || ps?.default_reciter_id || DEFAULT_RECITER_ID);
+
+      const cacheKey = `${surahNum}:${ayahFrom}:${cappedTo}:${reciterId}`;
+      const cached = quranPassageCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.data);
+        return;
+      }
+
+      const fetchJson = async (url: string) => {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 12000);
+        try {
+          const r = await fetch(url, { signal: ctrl.signal });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return (await r.json()) as {
+            data?: {
+              name?: string;
+              englishName?: string;
+              number?: number;
+              ayahs?: Array<{
+                number: number;
+                numberInSurah: number;
+                text: string;
+                audio?: string;
+                page?: number;
+                juz?: number;
+              }>;
+            };
+          };
+        } finally {
+          clearTimeout(t);
+        }
+      };
+
+      const offset = ayahFrom - 1;
+      const limit = cappedTo - ayahFrom + 1;
+      const textUrl = `https://api.alquran.cloud/v1/surah/${surahNum}/quran-uthmani?offset=${offset}&limit=${limit}`;
+      const audioUrl = `https://api.alquran.cloud/v1/surah/${surahNum}/${encodeURIComponent(reciterId)}?offset=${offset}&limit=${limit}`;
+
+      try {
+        const [textRes, audioRes] = await Promise.all([fetchJson(textUrl), fetchJson(audioUrl)]);
+        const textAyahs = textRes?.data?.ayahs || [];
+        const audioAyahs = audioRes?.data?.ayahs || [];
+        const audioByNum = new Map(audioAyahs.map((a) => [a.numberInSurah, a.audio || '']));
+
+        const ayahs = textAyahs.map((a) => ({
+          number: a.number,
+          numberInSurah: a.numberInSurah,
+          text: a.text,
+          audio: audioByNum.get(a.numberInSurah) || '',
+          page: a.page || surahMeta.startPage,
+          juz: a.juz || 1,
+        }));
+
+        const payload = {
+          surahNumber: surahNum,
+          surahNameAr: surahMeta.nameAr,
+          ayahFrom,
+          ayahTo: cappedTo,
+          totalSurahAyahs: surahMeta.ayahCount,
+          reciterId,
+          ayahs,
+        };
+
+        if (quranPassageCache.size > 200) {
+          const firstKey = quranPassageCache.keys().next().value;
+          if (firstKey) quranPassageCache.delete(firstKey);
+        }
+        quranPassageCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 1000 * 60 * 60 * 12 });
+        res.json(payload);
+      } catch (err) {
+        void logTechnical(
+          'warn',
+          'quran_api_proxy',
+          'تعذر تحميل آيات وتلاوة القرآن من api.alquran.cloud',
+          err instanceof Error ? err.message : String(err)
+        ).catch(() => undefined);
+        res.status(502).json({ error: 'تعذر تحميل التلاوة الصوتية الآن. يرجى المحاولة مرة أخرى.' });
+      }
+    })
+  );
+
+  // Anti-cheat Quran listening session start
+  app.post(
+    '/api/student/wirds/:id/listening/start',
+    authenticate,
+    requireRoles('student', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const targetStudentId =
+        req.auth!.impersonation?.studentId ?? (req.auth!.role === 'student' ? req.auth!.userId : null);
+      if (!targetStudentId) {
+        res.status(403).json({ error: 'يرجى تحديد حساب الطالب.' });
+        return;
+      }
+      const wirdId = Number(req.params.id);
+      const wird = await db.get<{
+        id: number;
+        student_id: number;
+        wird_type: 'madi' | 'lawh';
+        content_title: string;
+        status: string;
+        is_repeat_carryover: number;
+        required_listens: number | null;
+        completed_listens: number | null;
+        pages_count: number | null;
+      }>('SELECT * FROM student_wirds WHERE id = ? AND student_id = ?', wirdId, targetStudentId);
+
+      if (!wird) {
+        res.status(404).json({ error: 'هذا الورد غير موجود.' });
+        return;
+      }
+
+      const ps = await db.get<{ default_reciter_id?: string | null; required_lawh_listens?: number | null }>(
+        'SELECT default_reciter_id, required_lawh_listens FROM platform_settings WHERE id = 1'
+      );
+      const reciterId = normalizeReciterId(req.body?.reciterId || ps?.default_reciter_id);
+      const ayahCount = Math.max(1, Math.min(60, Math.floor(Number(req.body?.ayahCount || 3))));
+      // Require realistic minimum elapsed playback time (at least 4s per ayah, capped between 6s and 45s)
+      const minDurationSec = Math.max(6, Math.min(45, Math.floor(ayahCount * 2.5)));
+      const sessionToken = crypto.randomBytes(18).toString('hex');
+      const now = new Date().toISOString();
+
+      await db.run(
+        `INSERT INTO wird_listening_sessions (session_token, student_id, wird_id, reciter_id, min_duration_sec, started_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        sessionToken,
+        targetStudentId,
+        wirdId,
+        reciterId,
+        minDurationSec,
+        now
+      );
+
+      res.json({
+        ok: true,
+        sessionToken,
+        minDurationSec,
+        startedAt: now,
+      });
+    })
+  );
+
+  // Anti-cheat Quran listening session complete
+  app.post(
+    '/api/student/wirds/:id/listening/complete',
+    authenticate,
+    requireRoles('student', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const targetStudentId =
+        req.auth!.impersonation?.studentId ?? (req.auth!.role === 'student' ? req.auth!.userId : null);
+      if (!targetStudentId) {
+        res.status(403).json({ error: 'يرجى تحديد حساب الطالب.' });
+        return;
+      }
+      const wirdId = Number(req.params.id);
+      const sessionToken = String(req.body?.sessionToken || '').trim();
+      if (!sessionToken) {
+        res.status(400).json({ error: 'رمز جلسة الاستماع مفقود.' });
+        return;
+      }
+
+      const session = await db.get<{
+        id: number;
+        student_id: number;
+        wird_id: number;
+        min_duration_sec: number;
+        started_at: string;
+        completed_at: string | null;
+      }>(
+        'SELECT * FROM wird_listening_sessions WHERE session_token = ? AND student_id = ? AND wird_id = ?',
+        sessionToken,
+        targetStudentId,
+        wirdId
+      );
+
+      if (!session) {
+        res.status(404).json({ error: 'جلسة الاستماع غير صالحة.' });
+        return;
+      }
+      if (session.completed_at) {
+        res.status(409).json({ error: 'تم احتساب هذه المرة بالفعل.' });
+        return;
+      }
+
+      const elapsedSec = (Date.now() - Date.parse(session.started_at)) / 1000;
+      // Allow 2s tolerance for network latency, prevent skipping/spamming
+      if (elapsedSec < Math.max(4, session.min_duration_sec - 2)) {
+        res.status(400).json({
+          error: 'يُرجى الاستماع للآيات كاملة دون تقديم أو تخطي حتى تُحتسب لك هذه المرة.',
+        });
+        return;
+      }
+
+      const wird = await db.get<{
+        id: number;
+        wird_type: 'madi' | 'lawh';
+        content_title: string;
+        is_repeat_carryover: number;
+        required_listens: number | null;
+        completed_listens: number | null;
+        pages_count: number | null;
+      }>('SELECT * FROM student_wirds WHERE id = ? AND student_id = ?', wirdId, targetStudentId);
+      if (!wird) {
+        res.status(404).json({ error: 'هذا الورد غير موجود.' });
+        return;
+      }
+
+      const ps = await db.get<{ required_lawh_listens?: number | null }>(
+        'SELECT required_lawh_listens FROM platform_settings WHERE id = 1'
+      );
+      const parsed = parseWirdContentTitle(wird.content_title, wird.wird_type);
+      const pagesCount = Number(wird.pages_count || parsed.pagesCount || 1);
+      const requiredListens = Number(
+        wird.required_listens ||
+          calculateRequiredListens({
+            wirdType: wird.wird_type,
+            pagesCount,
+            isRepeat: Boolean(wird.is_repeat_carryover),
+            defaultLawhListens: Number(ps?.required_lawh_listens || DEFAULT_REQUIRED_LAWH_LISTENS),
+          })
+      );
+      const nextCompleted = Math.max(0, Number(wird.completed_listens || 0)) + 1;
+      const nextStatus = computeListeningStatusColor(nextCompleted, requiredListens);
+      const now = new Date().toISOString();
+
+      await db.transaction(async (tx) => {
+        await tx.run(
+          'UPDATE wird_listening_sessions SET completed_at = ? WHERE id = ?',
+          now,
+          session.id
+        );
+        await tx.run(
+          `UPDATE student_wirds
+           SET completed_listens = ?, required_listens = ?, listening_status = ?, pages_count = ?
+           WHERE id = ?`,
+          nextCompleted,
+          requiredListens,
+          nextStatus,
+          pagesCount,
+          wirdId
+        );
+      });
+
+      const blueStreak = await recomputeListeningBlueStreak(targetStudentId);
+      const unlockedBadges = await evaluateAndAwardStudentBadges(targetStudentId);
+
+      if (nextStatus === 'blue') {
+        await recordPeerChallengeEvent(targetStudentId, 'blue_listening').catch(() => undefined);
+      }
+
+      broadcastCommunityEvent('platform:data_changed', {
+        reason: 'wird_listening_updated',
+        studentId: targetStudentId,
+      });
+
+      res.json({
+        ok: true,
+        wirdId,
+        completedListens: nextCompleted,
+        requiredListens,
+        listeningStatus: nextStatus,
+        blueStreak,
+        unlockedBadges,
+      });
+    })
+  );
+
+  // ---------------------------------------------------------------------------
+  // 1v1 Friendly Peer & Sibling Weekly Challenges ("تحدي الصحاب والإخوة")
+  // ---------------------------------------------------------------------------
+  app.get(
+    '/api/student/peer-challenges',
+    authenticate,
+    requireRoles('student', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const targetStudentId =
+        req.auth!.impersonation?.studentId ?? (req.auth!.role === 'student' ? req.auth!.userId : null);
+      if (!targetStudentId) {
+        res.status(403).json({ error: 'يرجى تحديد حساب الطالب.' });
+        return;
+      }
+      const payload = await getStudentPeerChallengePayload(targetStudentId);
+      res.json(payload);
+    })
+  );
+
+  app.post(
+    '/api/student/peer-challenges/invite',
+    authenticate,
+    requireRoles('student', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const challengerId =
+        req.auth!.impersonation?.studentId ?? (req.auth!.role === 'student' ? req.auth!.userId : null);
+      if (!challengerId) {
+        res.status(403).json({ error: 'يرجى تحديد حساب الطالب.' });
+        return;
+      }
+      await runPeerChallengesMaintenance();
+      const dayInfo = getCairoDayInfo();
+      if (!dayInfo.isSaturday) {
+        res.status(400).json({
+          error: 'يُفتح باب إرسال وقبول تحدي الصحاب والإخوة يوم السبت القادم فقط إن شاء الله ⏳',
+        });
+        return;
+      }
+
+      const opponentId = Number(req.body?.opponentId);
+      if (!Number.isInteger(opponentId) || opponentId <= 0 || opponentId === challengerId) {
+        res.status(400).json({ error: 'يرجى اختيار زميل أو أخ آخر لإرسال التحدي.' });
+        return;
+      }
+
+      const [challenger, opponent] = await Promise.all([
+        db.get<{ id: number; full_name: string }>(
+          "SELECT id, full_name FROM users WHERE id = ? AND role = 'student' AND status = 'active'",
+          challengerId
+        ),
+        db.get<{ id: number; full_name: string }>(
+          "SELECT id, full_name FROM users WHERE id = ? AND role = 'student' AND status = 'active'",
+          opponentId
+        ),
+      ]);
+      if (!challenger || !opponent) {
+        res.status(404).json({ error: 'لم يتم العثور على حساب الطالب المحدد.' });
+        return;
+      }
+
+      const busySelf = await db.get<{ id: number }>(
+        `SELECT id FROM peer_challenges
+         WHERE status IN ('pending', 'active')
+           AND (challenger_id = ? OR opponent_id = ?)
+           AND (week_key = ? OR status = 'active')
+         LIMIT 1`,
+        challengerId,
+        challengerId,
+        dayInfo.weekKey
+      );
+      if (busySelf) {
+        res.status(409).json({
+          error: 'لديك بالفعل تحدٍّ نشط أو طلب معلق لهذا الأسبوع (حد أقصى تحدٍّ واحد أسبوعياً).',
+        });
+        return;
+      }
+
+      const busyOpp = await db.get<{ id: number }>(
+        `SELECT id FROM peer_challenges
+         WHERE status IN ('pending', 'active')
+           AND (challenger_id = ? OR opponent_id = ?)
+           AND (week_key = ? OR status = 'active')
+         LIMIT 1`,
+        opponentId,
+        opponentId,
+        dayInfo.weekKey
+      );
+      if (busyOpp) {
+        res.status(409).json({
+          error: `الطالب ${opponent.full_name} لديه تحدٍّ نشط أو طلب معلق بالفعل هذا الأسبوع.`,
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const info = await db.run(
+        `INSERT INTO peer_challenges (
+          week_key, challenger_id, opponent_id, status, challenger_score, opponent_score,
+          challenger_perfect_bonus, opponent_perfect_bonus, created_at
+        ) VALUES (?, ?, ?, 'pending', 0, 0, 0, 0, ?)`,
+        dayInfo.weekKey,
+        challengerId,
+        opponentId,
+        nowIso
+      );
+
+      await createNotification({
+        userId: opponentId,
+        title: `دعوة تحدي أسبوعي جديدة! ⚔️`,
+        body: `دعاك زميلك ${challenger.full_name} لتحدي الالتزام والحفظ لمدة أسبوع! افتح قسم تحدي الصحاب اليوم (السبت) لقبول التحدي.`,
+        type: 'info',
+      });
+
+      broadcastCommunityEvent('platform:data_changed', {
+        reason: 'peer_challenge_invite',
+        challengeId: Number(info.lastInsertRowid),
+        opponentId,
+      });
+
+      res.status(201).json({
+        ok: true,
+        challengeId: Number(info.lastInsertRowid),
+        message: `تم إرسال طلب التحدي الأسبوعي إلى ${opponent.full_name} بنجاح!`,
+      });
+    })
+  );
+
+  app.post(
+    '/api/student/peer-challenges/:id/accept',
+    authenticate,
+    requireRoles('student', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const studentId =
+        req.auth!.impersonation?.studentId ?? (req.auth!.role === 'student' ? req.auth!.userId : null);
+      if (!studentId) {
+        res.status(403).json({ error: 'يرجى تحديد حساب الطالب.' });
+        return;
+      }
+      await runPeerChallengesMaintenance();
+      const dayInfo = getCairoDayInfo();
+      if (!dayInfo.isSaturday) {
+        res.status(400).json({
+          error: 'يُفتح باب قبول تحدي الصحاب والإخوة يوم السبت فقط بتوقيت مصر ⏳',
+        });
+        return;
+      }
+
+      const challengeId = Number(req.params.id);
+      const ch = await db.get<{
+        id: number;
+        week_key: string;
+        challenger_id: number;
+        opponent_id: number;
+        status: string;
+      }>('SELECT id, week_key, challenger_id, opponent_id, status FROM peer_challenges WHERE id = ?', challengeId);
+      if (!ch || Number(ch.opponent_id) !== studentId) {
+        res.status(404).json({ error: 'طلب التحدي غير موجود.' });
+        return;
+      }
+      if (ch.status !== 'pending' || ch.week_key !== dayInfo.weekKey) {
+        res.status(400).json({ error: 'هذا الطلب لم يعد متاحاً للقبول.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      await db.run(
+        `UPDATE peer_challenges
+         SET status = 'active', starts_at = ?, ends_at = ?
+         WHERE id = ? AND status = 'pending'`,
+        nowIso,
+        dayInfo.endsAtIso,
+        challengeId
+      );
+
+      const opponent = await db.get<{ full_name: string }>('SELECT full_name FROM users WHERE id = ?', studentId);
+      await createNotification({
+        userId: Number(ch.challenger_id),
+        title: 'بدأ التحدي الأسبوعي الآن! ⚔️🔥',
+        body: `قبل زميلك ${opponent?.full_name || ''} تحدي الصحاب والإخوة! اجمع النقاط بالحضور والسماع الأزرق 🔵 والإتقان طوال الأسبوع.`,
+        type: 'success',
+      });
+
+      broadcastCommunityEvent('platform:data_changed', {
+        reason: 'peer_challenge_accepted',
+        challengeId,
+      });
+
+      res.json({
+        ok: true,
+        message: 'تم قبول التحدي! بالتوفيق لكما في أسبوع الالتزام والحفظ ⚔️🔥',
+      });
+    })
+  );
+
+  app.post(
+    '/api/student/peer-challenges/:id/decline',
+    authenticate,
+    requireRoles('student', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const studentId =
+        req.auth!.impersonation?.studentId ?? (req.auth!.role === 'student' ? req.auth!.userId : null);
+      if (!studentId) {
+        res.status(403).json({ error: 'يرجى تحديد حساب الطالب.' });
+        return;
+      }
+      const challengeId = Number(req.params.id);
+      const ch = await db.get<{
+        id: number;
+        challenger_id: number;
+        opponent_id: number;
+        status: string;
+      }>('SELECT id, challenger_id, opponent_id, status FROM peer_challenges WHERE id = ?', challengeId);
+      if (!ch || (Number(ch.opponent_id) !== studentId && Number(ch.challenger_id) !== studentId)) {
+        res.status(404).json({ error: 'طلب التحدي غير موجود.' });
+        return;
+      }
+      if (ch.status !== 'pending') {
+        res.status(400).json({ error: 'لا يمكن إلغاء أو رفض هذا الطلب بعد الآن.' });
+        return;
+      }
+
+      await db.run("UPDATE peer_challenges SET status = 'declined' WHERE id = ?", challengeId);
+      broadcastCommunityEvent('platform:data_changed', {
+        reason: 'peer_challenge_declined',
+        challengeId,
+      });
+      res.json({ ok: true, message: 'تم الاعتذار عن طلب التحدي.' });
+    })
+  );
+
+  app.get(
+    '/api/admin/peer-challenges',
+    authenticate,
+    requireRoles('team', 'sheikh', 'teacher'),
+    ah(async (_req: AuthenticatedRequest, res) => {
+      const payload = await getAdminPeerChallengesPayload();
+      res.json(payload);
+    })
+  );
+
+  app.post(
+    '/api/student/badges/mark-seen',
+    authenticate,
+    requireRoles('student', 'team'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const targetStudentId =
+        req.auth!.impersonation?.studentId ?? (req.auth!.role === 'student' ? req.auth!.userId : null);
+      if (!targetStudentId) {
+        res.json({ ok: true });
+        return;
+      }
+      await db.run('UPDATE student_badges SET is_seen = 1 WHERE student_id = ?', targetStudentId);
+      res.json({ ok: true });
     })
   );
 
@@ -2712,6 +3356,8 @@ export function registerRoutes(app: Express): void {
         rewards_points: number | string;
         deduction_points: number | string;
         present_days: number | string;
+        current_streak: number | string;
+        best_streak: number | string;
       }>(
         `SELECT
           u.id,
@@ -2722,6 +3368,8 @@ export function registerRoutes(app: Express): void {
           u.is_khatem,
           u.status,
           u.avatar_url,
+          COALESCE(u.current_streak, 0) AS current_streak,
+          COALESCE(u.best_streak, 0) AS best_streak,
           COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS points_balance,
           COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'rewards_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS reward_points_balance,
           COALESCE((SELECT SUM(pt.amount) FROM points_transactions pt WHERE pt.student_id = u.id AND pt.category = 'memorization'), 0) AS memorization_points,
@@ -2753,6 +3401,8 @@ export function registerRoutes(app: Express): void {
           rewards_points: roundToOneDecimal(Number(row.rewards_points) || 0),
           deduction_points: roundToOneDecimal(Number(row.deduction_points) || 0),
           present_days: Number(row.present_days) || 0,
+          current_streak: Number(row.current_streak) || 0,
+          best_streak: Number(row.best_streak) || 0,
         }))
         .sort((a, b) => {
           if (b.points_balance !== a.points_balance) return b.points_balance - a.points_balance;
@@ -2771,6 +3421,16 @@ export function registerRoutes(app: Express): void {
           rank: currentRank,
         };
       });
+
+      // Lazily award podium_star badge to top 3 students with positive points
+      const top3Ids = entries.filter((e) => e.rank <= 3 && e.points_balance > 0).map((e) => e.id);
+      if (top3Ids.length > 0) {
+        setImmediate(() => {
+          for (const sid of top3Ids) {
+            void evaluateAndAwardStudentBadges(sid, { isPodiumTop3: true }).catch(() => undefined);
+          }
+        });
+      }
 
       const currentUserId =
         req.auth!.impersonation?.studentId ??
@@ -3298,6 +3958,10 @@ export function registerRoutes(app: Express): void {
                   u.age, u.memorization_level, u.is_khatem, u.group_id, u.must_attend, u.created_at,
                   u.parent_relation,
                   u.telegram_chat_id, u.telegram_username, u.telegram_linked_at,
+                  COALESCE(u.current_streak, 0) as current_streak,
+                  COALESCE(u.best_streak, 0) as best_streak,
+                  COALESCE(u.listening_blue_streak, 0) as listening_blue_streak,
+                  COALESCE(u.perfect_recitation_streak, 0) as perfect_recitation_streak,
                   g.name as group_name,
                   COALESCE(pt_agg.points_balance, 0) as points_balance,
                   COALESCE(pt_agg.reward_points_balance, 0) as reward_points_balance,
@@ -3448,10 +4112,51 @@ export function registerRoutes(app: Express): void {
       const todayPointsAwarded = roundToOneDecimal(Number(ptsAwardRow?.s || 0));
       const todayPointsDeducted = roundToOneDecimal(Number(ptsDedRow?.s || 0));
       void msgSettingsForOverview;
+      const allBadgeRows = await db.all<{ student_id: number; badge_key: string }>(
+        'SELECT student_id, badge_key FROM student_badges'
+      );
+      const badgeKeysByStudent = new Map<number, string[]>();
+      for (const bRow of allBadgeRows) {
+        const sidNum = Number(bRow.student_id);
+        const list = badgeKeysByStudent.get(sidNum) || [];
+        list.push(String(bRow.badge_key));
+        badgeKeysByStudent.set(sidNum, list);
+      }
+
+      const defaultLawhForOverview = Math.max(
+        1,
+        Math.min(100, Math.floor(Number((settings as Record<string, unknown> | undefined)?.required_lawh_listens || DEFAULT_REQUIRED_LAWH_LISTENS)))
+      );
+      const pendingWirdsByStudent = new Map<number, Array<Record<string, unknown>>>();
+      for (const w of studentWirds as Array<Record<string, unknown>>) {
+        if (w.status === 'pending') {
+          const sidNum = Number(w.student_id);
+          const list = pendingWirdsByStudent.get(sidNum) || [];
+          list.push(w);
+          pendingWirdsByStudent.set(sidNum, list);
+        }
+      }
+
       for (const st of students) {
+        const sidNum = Number(st.id);
         st.points_balance = roundToOneDecimal(Number(st.points_balance || 0));
         st.reward_points_balance = roundToOneDecimal(Number(st.reward_points_balance || 0));
+        st.current_streak = Number(st.current_streak || 0);
+        st.best_streak = Number(st.best_streak || 0);
         st.telegram_connect_url = null;
+        const stPendingWirds = pendingWirdsByStudent.get(sidNum) || [];
+        st.listening_summary = summarizeWirdsListening(
+          stPendingWirds as Array<{
+            status?: string;
+            completed_listens?: number | null;
+            required_listens?: number | null;
+            wird_type?: 'madi' | 'lawh';
+          }>,
+          defaultLawhForOverview
+        );
+        const keys = badgeKeysByStudent.get(sidNum) || [];
+        st.unlocked_badge_keys = keys;
+        st.unlocked_badges_count = keys.length;
       }
 
       const openSupport = Number(openSupportRow?.c || 0);
@@ -5237,6 +5942,24 @@ export function registerRoutes(app: Express): void {
           ? serializeDayIndicesList(b.weekly_off_days, [])
           : String(current.weekly_off_days ?? '');
 
+      const nextDefaultReciterId =
+        b.default_reciter_id !== undefined
+          ? normalizeReciterId(b.default_reciter_id)
+          : normalizeReciterId(current.default_reciter_id);
+
+      let nextRequiredLawhListens = Math.max(
+        1,
+        Math.min(100, Math.floor(Number(current.required_lawh_listens ?? DEFAULT_REQUIRED_LAWH_LISTENS)))
+      );
+      if (b.required_lawh_listens !== undefined) {
+        const parsedListens = Math.floor(Number(b.required_lawh_listens));
+        if (!Number.isFinite(parsedListens) || parsedListens < 1 || parsedListens > 100) {
+          res.status(400).json({ error: 'عدد مرات سماع اللوح الجديد يجب أن يكون بين 1 و 100.' });
+          return;
+        }
+        nextRequiredLawhListens = parsedListens;
+      }
+
       await db.run(
         `UPDATE platform_settings SET
           academy_name = ?,
@@ -5245,6 +5968,8 @@ export function registerRoutes(app: Express): void {
           absence_deduction_points = ?,
           flawless_recitation_points = ?,
           weekly_off_days = ?,
+          default_reciter_id = ?,
+          required_lawh_listens = ?,
           auto_absence_enabled = ?,
           auto_absence_hour_cairo = ?,
           student_registration_open = ?,
@@ -5263,6 +5988,8 @@ export function registerRoutes(app: Express): void {
         Number(b.absence_deduction_points ?? current.absence_deduction_points),
         nextFlawlessPoints,
         nextWeeklyOffDays,
+        nextDefaultReciterId,
+        nextRequiredLawhListens,
         b.auto_absence_enabled !== undefined ? (b.auto_absence_enabled ? 1 : 0) : current.auto_absence_enabled,
         Number(b.auto_absence_hour_cairo ?? current.auto_absence_hour_cairo),
         b.student_registration_open !== undefined
@@ -6738,22 +7465,40 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
+      const psForWird = await db.get<{ required_lawh_listens?: number | null }>(
+        'SELECT required_lawh_listens FROM platform_settings WHERE id = 1'
+      );
+      const defaultLawhListens = Math.max(
+        1,
+        Math.min(100, Math.floor(Number(psForWird?.required_lawh_listens || DEFAULT_REQUIRED_LAWH_LISTENS)))
+      );
+
       const now = new Date().toISOString();
       const inserted = await db.transaction(async (tx) => {
         const createdIds: number[] = [];
         for (const it of cleanItems) {
+          const parsed = parseWirdContentTitle(it.contentTitle, it.wirdType);
+          const reqListens = calculateRequiredListens({
+            wirdType: it.wirdType,
+            pagesCount: parsed.pagesCount,
+            isRepeat: false,
+            defaultLawhListens,
+          });
           const info = await tx.run(
             `INSERT INTO student_wirds (
               student_id, wird_type, content_title, notes, target_date, status,
               is_repeat_carryover, parent_wird_id, next_assigned,
+              required_listens, completed_listens, listening_status, pages_count,
               assigned_by_role, assigned_by_id, assigned_by_label, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, 0, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, 0, ?, 0, 'red', ?, ?, ?, ?, ?)`,
             sid,
             it.wirdType,
             it.contentTitle,
             it.notes || null,
             it.targetDate,
             replaceForWirdId ? Number(replaceForWirdId) : null,
+            reqListens,
+            parsed.pagesCount,
             req.auth!.role,
             req.auth!.userId || req.auth!.teamSessionId || null,
             req.auth!.label,
@@ -6955,18 +7700,21 @@ export function registerRoutes(app: Express): void {
 
           let autoRepeatedId: number | null = null;
           if (ev.isRepeat) {
+            const parsedRep = parseWirdContentTitle(wird.content_title, wird.wird_type);
             const repInfo = await tx.run(
               `INSERT INTO student_wirds (
                 student_id, wird_type, content_title, notes, target_date, status,
                 is_repeat_carryover, parent_wird_id, next_assigned,
+                required_listens, completed_listens, listening_status, pages_count,
                 assigned_by_role, assigned_by_id, assigned_by_label, created_at
-              ) VALUES (?, ?, ?, ?, ?, 'pending', 1, ?, 0, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, 'pending', 1, ?, 0, 5, 0, 'red', ?, ?, ?, ?, ?)`,
               sid,
               wird.wird_type,
               wird.content_title,
               wird.notes,
               nextTargetDate,
               wird.id,
+              parsedRep.pagesCount,
               req.auth!.role,
               req.auth!.userId || req.auth!.teamSessionId || null,
               req.auth!.label,
@@ -7094,6 +7842,38 @@ export function registerRoutes(app: Express): void {
       });
 
       broadcastCommunityEvent('platform:data_changed', { reason: 'wird_graded', studentId: sid });
+
+      // Auto-detect Juz / Full Khatmah completion & award master_reciter / juz_khatim badges
+      let completedJuzOrKhatmah = false;
+      for (const d of txResult.gradedDetails) {
+        if (!d.isRepeat && d.wirdType === 'lawh') {
+          const parsedDone = parseWirdContentTitle(d.contentTitle, 'lawh');
+          if (parsedDone.isFullKhatmah) {
+            completedJuzOrKhatmah = true;
+            triggerKhatmahOrJuzWhatsappInBackground({ studentId: sid, type: 'khatmah' });
+          } else if (parsedDone.completedJuzNumbers.length > 0) {
+            completedJuzOrKhatmah = true;
+            for (const jn of parsedDone.completedJuzNumbers) {
+              triggerKhatmahOrJuzWhatsappInBackground({
+                studentId: sid,
+                type: 'juz',
+                juzNumber: jn,
+                juzLabel: getJuzLabel(jn),
+              });
+            }
+          }
+        }
+      }
+      await recomputePerfectRecitationStreak(sid).catch(() => 0);
+      await recomputeListeningBlueStreak(sid).catch(() => 0);
+      await evaluateAndAwardStudentBadges(sid, { completedJuzOrKhatmah }).catch(() => []);
+
+      const hasFullGrade =
+        txResult.totalSessionPoints >= 30 ||
+        txResult.gradedDetails.some((d) => !d.isRepeat && Number(d.numericScore) >= 10);
+      if (hasFullGrade) {
+        await recordPeerChallengeEvent(sid, 'full_grade', todayCairo).catch(() => undefined);
+      }
 
       const hasAnyPassed = txResult.gradedDetails.some((d) => !d.isRepeat);
       const hasAnyRepeat = txResult.gradedDetails.some((d) => d.isRepeat);
@@ -7250,18 +8030,21 @@ export function registerRoutes(app: Express): void {
         let autoRepeatedId: number | null = null;
 
         if (isRepeat) {
+          const parsedRep = parseWirdContentTitle(wird.content_title, wird.wird_type);
           const repInfo = await tx.run(
             `INSERT INTO student_wirds (
               student_id, wird_type, content_title, notes, target_date, status,
               is_repeat_carryover, parent_wird_id, next_assigned,
+              required_listens, completed_listens, listening_status, pages_count,
               assigned_by_role, assigned_by_id, assigned_by_label, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'pending', 1, ?, 0, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, 'pending', 1, ?, 0, 5, 0, 'red', ?, ?, ?, ?, ?)`,
             wird.student_id,
             wird.wird_type,
             wird.content_title,
             wird.notes,
             nextTargetDate,
             wirdId,
+            parsedRep.pagesCount,
             req.auth!.role,
             req.auth!.userId || req.auth!.teamSessionId || null,
             req.auth!.label,
@@ -7338,6 +8121,33 @@ export function registerRoutes(app: Express): void {
       });
 
       broadcastCommunityEvent('platform:data_changed', { reason: 'wird_graded', studentId: wird.student_id });
+
+      let completedJuzOrKhatmah = false;
+      if (!isRepeat && wird.wird_type === 'lawh') {
+        const parsedDone = parseWirdContentTitle(wird.content_title, 'lawh');
+        if (parsedDone.isFullKhatmah) {
+          completedJuzOrKhatmah = true;
+          triggerKhatmahOrJuzWhatsappInBackground({ studentId: wird.student_id, type: 'khatmah' });
+        } else if (parsedDone.completedJuzNumbers.length > 0) {
+          completedJuzOrKhatmah = true;
+          for (const jn of parsedDone.completedJuzNumbers) {
+            triggerKhatmahOrJuzWhatsappInBackground({
+              studentId: wird.student_id,
+              type: 'juz',
+              juzNumber: jn,
+              juzLabel: getJuzLabel(jn),
+            });
+          }
+        }
+      }
+      await recomputePerfectRecitationStreak(wird.student_id).catch(() => 0);
+      await recomputeListeningBlueStreak(wird.student_id).catch(() => 0);
+      await evaluateAndAwardStudentBadges(wird.student_id, { completedJuzOrKhatmah }).catch(() => []);
+
+      if (!isRepeat && Number(numericScore) >= 10) {
+        await recordPeerChallengeEvent(wird.student_id, 'full_grade', todayCairo).catch(() => undefined);
+      }
+
       res.json({
         ok: true,
         isRepeat,
@@ -7354,6 +8164,137 @@ export function registerRoutes(app: Express): void {
         promptMessage: isRepeat
           ? `تم رصد (إعادة) (${signedPts} نقطة) وتمت إعادة وضع نفس ${typeLabel} تلقائياً للطالب في اليوم التالي.`
           : `تم رصد الدرجة (${numericScore}/10)${isFlawless ? ` مع مكافأة التسميع بدون أخطاء (+${flawlessBonusPoints})` : ''} واحتساب ${signedPts} نقطة. ضع الآن حفظ الطالب لليوم التالي لهذا الـ${typeLabel}.`,
+      });
+    })
+  );
+
+  // Manual WhatsApp congratulations for completing a Juz or Full Khatmah
+  app.post(
+    '/api/admin/students/:id/send-khatmah-congrats',
+    authenticate,
+    requireRoles('team', 'sheikh', 'teacher'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const studentId = Number(req.params.id);
+      const type: 'juz' | 'khatmah' = req.body?.type === 'khatmah' ? 'khatmah' : 'juz';
+      const juzNumber = type === 'juz' ? Number(req.body?.juzNumber || 0) : null;
+      const allowDuplicate = Boolean(req.body?.allowDuplicate);
+
+      if (type === 'juz' && (!Number.isInteger(juzNumber) || (juzNumber as number) < 1 || (juzNumber as number) > 30)) {
+        res.status(400).json({ error: 'يرجى اختيار رقم الجزء الصحيح (من 1 إلى 30).' });
+        return;
+      }
+
+      const juzLabel =
+        type === 'juz' && juzNumber
+          ? JUZ_LIST.find((j) => j.juz === juzNumber)?.labelAr || getJuzLabel(juzNumber)
+          : null;
+
+      const sendRes = await sendKhatmahOrJuzWhatsapp({
+        studentId,
+        type,
+        juzNumber,
+        juzLabel,
+        isManual: true,
+        allowDuplicate,
+      });
+
+      // Unlock the juz_khatim badge immediately on manual congrats as well
+      await unlockBadgeIfMissing({
+        studentId,
+        badgeKey: 'juz_khatim',
+        awardedBy: req.auth!.label,
+        metadata: { type, juzNumber, juzLabel },
+      }).catch(() => false);
+
+      const student = await db.get<{ full_name: string }>('SELECT full_name FROM users WHERE id = ?', studentId);
+      if (sendRes.sent) {
+        await createNotification({
+          userId: studentId,
+          title:
+            type === 'khatmah'
+              ? 'مبارك إتمام ختم القرآن الكريم كاملاً! 👑🎉'
+              : `مبارك إتمام حفظ ${juzLabel || `الجزء ${juzNumber}`}! 🌟🎉`,
+          body: 'تم إرسال رسالة تهنئة عبر واتساب إلى ولي أمرك احتفاءً بهذا الإنجاز العظيم.',
+          type: 'success',
+        }).catch(() => undefined);
+
+        await logAudit({
+          actorType: req.auth!.role,
+          actorId: req.auth!.userId || req.auth!.teamSessionId,
+          actorLabel: req.auth!.label,
+          action: type === 'khatmah' ? 'khatmah_congrats_sent' : 'juz_congrats_sent',
+          targetType: 'student',
+          targetId: studentId,
+          details: `${student?.full_name || studentId} — ${type === 'khatmah' ? 'ختمة كاملة' : juzLabel}`,
+        });
+      }
+
+      broadcastCommunityEvent('platform:data_changed', { reason: 'khatmah_congrats', studentId });
+
+      if (sendRes.alreadySent) {
+        res.status(409).json({
+          ok: false,
+          alreadySent: true,
+          error: sendRes.skippedReason || 'تم إرسال هذه التهنئة لهذا الطالب مسبقاً.',
+        });
+        return;
+      }
+      if (!sendRes.sent) {
+        res.status(400).json({
+          ok: false,
+          error: sendRes.error || sendRes.skippedReason || 'تعذر إرسال التهنئة عبر واتساب.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        sentCount: sendRes.sentCount || 1,
+        message:
+          type === 'khatmah'
+            ? `تم إرسال تهنئة ختم القرآن الكريم لولي أمر الطالب ${student?.full_name || ''} بنجاح ومنحه وسام الخاتم.`
+            : `تم إرسال تهنئة إتمام ${juzLabel} لولي أمر الطالب ${student?.full_name || ''} بنجاح ومنحه وسام الخاتم.`,
+      });
+    })
+  );
+
+  // Manual badge awarding by Sheikh / Team
+  app.post(
+    '/api/admin/students/:id/badges',
+    authenticate,
+    requireRoles('team', 'sheikh'),
+    ah(async (req: AuthenticatedRequest, res) => {
+      const studentId = Number(req.params.id);
+      const badgeKey = String(req.body?.badgeKey || '').trim() as BadgeKey;
+      const def = BADGE_BY_KEY.get(badgeKey);
+      if (!def) {
+        res.status(400).json({ error: 'الوسام المحدد غير صالح.' });
+        return;
+      }
+
+      const student = await db.get<{ id: number; full_name: string }>(
+        "SELECT id, full_name FROM users WHERE id = ? AND role = 'student'",
+        studentId
+      );
+      if (!student) {
+        res.status(404).json({ error: 'الطالب غير موجود.' });
+        return;
+      }
+
+      const newlyUnlocked = await unlockBadgeIfMissing({
+        studentId,
+        badgeKey,
+        awardedBy: req.auth!.label,
+        sendNotification: true,
+      });
+
+      broadcastCommunityEvent('platform:data_changed', { reason: 'badge_awarded', studentId });
+
+      res.json({
+        ok: true,
+        newlyUnlocked,
+        message: newlyUnlocked
+          ? `تم منح ${def.titleAr} للطالب ${student.full_name} بنجاح!`
+          : `الطالب ${student.full_name} يمتلك ${def.titleAr} بالفعل.`,
       });
     })
   );

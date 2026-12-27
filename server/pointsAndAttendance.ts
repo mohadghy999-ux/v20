@@ -4,6 +4,7 @@ import { broadcastNotificationToRoles, broadcastNotificationToUser } from './rea
 import { getAcademyDayStatus } from './reports.ts';
 import { triggerInstantAbsenceWhatsappInBackground } from './whatsappBridge.ts';
 import { roundToOneDecimal } from './wirdScoring.ts';
+import { evaluateAndAwardStudentBadges, recomputeStudentStreak } from './badgesAndStreaks.ts';
 
 export interface PointsSummary {
   balance: number;
@@ -556,6 +557,22 @@ export async function markStudentAttendance(params: {
     params.attendanceDate === getAcademyDateString()
   ) {
     triggerInstantAbsenceWhatsappInBackground(params.studentId, params.attendanceDate);
+  }
+
+  try {
+    await recomputeStudentStreak(params.studentId);
+    await evaluateAndAwardStudentBadges(params.studentId);
+    if (params.status === 'present') {
+      const { recordPeerChallengeEvent } = await import('./peerChallenges.ts');
+      await recordPeerChallengeEvent(params.studentId, 'attendance', params.attendanceDate);
+    }
+  } catch (err) {
+    void logTechnical(
+      'warn',
+      'streak_badge_update',
+      'تعذر تحديث شعلة الالتزام أو الأوسمة بعد الحضور',
+      err instanceof Error ? err.message : String(err)
+    ).catch(() => undefined);
   }
 
   return result;

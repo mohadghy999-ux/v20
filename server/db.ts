@@ -734,6 +734,70 @@ const SQLITE_SCHEMA_SQL = `
     UNIQUE(student_id, alert_key)
   );
 
+  CREATE TABLE IF NOT EXISTS khatmah_whatsapp_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    alert_key TEXT NOT NULL,
+    alert_type TEXT NOT NULL,
+    juz_number INTEGER,
+    is_manual INTEGER NOT NULL DEFAULT 0,
+    sent_at TEXT NOT NULL,
+    UNIQUE(student_id, alert_key)
+  );
+
+  CREATE TABLE IF NOT EXISTS student_badges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    badge_key TEXT NOT NULL,
+    unlocked_at TEXT NOT NULL,
+    awarded_by TEXT,
+    is_seen INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT,
+    UNIQUE(student_id, badge_key)
+  );
+
+  CREATE TABLE IF NOT EXISTS wird_listening_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_token TEXT NOT NULL UNIQUE,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    wird_id INTEGER NOT NULL REFERENCES student_wirds(id) ON DELETE CASCADE,
+    reciter_id TEXT NOT NULL,
+    min_duration_sec INTEGER NOT NULL DEFAULT 10,
+    started_at TEXT NOT NULL,
+    completed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_wird_listen_student ON wird_listening_sessions(student_id, wird_id);
+
+  CREATE TABLE IF NOT EXISTS peer_challenges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_key TEXT NOT NULL,
+    challenger_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    opponent_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'completed', 'expired', 'declined')),
+    challenger_score INTEGER NOT NULL DEFAULT 0,
+    opponent_score INTEGER NOT NULL DEFAULT 0,
+    starts_at TEXT,
+    ends_at TEXT,
+    winner_id TEXT,
+    challenger_perfect_bonus INTEGER NOT NULL DEFAULT 0,
+    opponent_perfect_bonus INTEGER NOT NULL DEFAULT 0,
+    finalized_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_peer_ch_status ON peer_challenges(status, week_key);
+  CREATE INDEX IF NOT EXISTS idx_peer_ch_users ON peer_challenges(challenger_id, opponent_id);
+
+  CREATE TABLE IF NOT EXISTS peer_challenge_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    challenge_id INTEGER NOT NULL REFERENCES peer_challenges(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK (event_type IN ('attendance', 'blue_listening', 'full_grade')),
+    event_date TEXT NOT NULL,
+    points_awarded INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(challenge_id, student_id, event_type, event_date)
+  );
+
   CREATE TABLE IF NOT EXISTS student_support_conversations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1270,6 +1334,70 @@ const POSTGRES_SCHEMA_SQL = `
     UNIQUE(student_id, alert_key)
   );
 
+  CREATE TABLE IF NOT EXISTS khatmah_whatsapp_alerts (
+    id SERIAL PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    alert_key TEXT NOT NULL,
+    alert_type TEXT NOT NULL,
+    juz_number INTEGER,
+    is_manual INTEGER NOT NULL DEFAULT 0,
+    sent_at TEXT NOT NULL,
+    UNIQUE(student_id, alert_key)
+  );
+
+  CREATE TABLE IF NOT EXISTS student_badges (
+    id SERIAL PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    badge_key TEXT NOT NULL,
+    unlocked_at TEXT NOT NULL,
+    awarded_by TEXT,
+    is_seen INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT,
+    UNIQUE(student_id, badge_key)
+  );
+
+  CREATE TABLE IF NOT EXISTS wird_listening_sessions (
+    id SERIAL PRIMARY KEY,
+    session_token TEXT NOT NULL UNIQUE,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    wird_id INTEGER NOT NULL REFERENCES student_wirds(id) ON DELETE CASCADE,
+    reciter_id TEXT NOT NULL,
+    min_duration_sec INTEGER NOT NULL DEFAULT 10,
+    started_at TEXT NOT NULL,
+    completed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_wird_listen_student ON wird_listening_sessions(student_id, wird_id);
+
+  CREATE TABLE IF NOT EXISTS peer_challenges (
+    id SERIAL PRIMARY KEY,
+    week_key TEXT NOT NULL,
+    challenger_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    opponent_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'completed', 'expired', 'declined')),
+    challenger_score INTEGER NOT NULL DEFAULT 0,
+    opponent_score INTEGER NOT NULL DEFAULT 0,
+    starts_at TEXT,
+    ends_at TEXT,
+    winner_id TEXT,
+    challenger_perfect_bonus INTEGER NOT NULL DEFAULT 0,
+    opponent_perfect_bonus INTEGER NOT NULL DEFAULT 0,
+    finalized_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_peer_ch_status ON peer_challenges(status, week_key);
+  CREATE INDEX IF NOT EXISTS idx_peer_ch_users ON peer_challenges(challenger_id, opponent_id);
+
+  CREATE TABLE IF NOT EXISTS peer_challenge_events (
+    id SERIAL PRIMARY KEY,
+    challenge_id INTEGER NOT NULL REFERENCES peer_challenges(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK (event_type IN ('attendance', 'blue_listening', 'full_grade')),
+    event_date TEXT NOT NULL,
+    points_awarded INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(challenge_id, student_id, event_type, event_date)
+  );
+
   CREATE TABLE IF NOT EXISTS student_support_conversations (
     id SERIAL PRIMARY KEY,
     student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1577,9 +1705,15 @@ export async function initDatabase(): Promise<void> {
         ALTER TABLE reward_requests ADD COLUMN IF NOT EXISTS challenge_id INTEGER REFERENCES reward_challenges(id) ON DELETE SET NULL;
         ALTER TABLE reward_winners ADD COLUMN IF NOT EXISTS challenge_id INTEGER REFERENCES reward_challenges(id) ON DELETE SET NULL;
         ALTER TABLE reward_winners ADD COLUMN IF NOT EXISTS group_name TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS current_streak INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS best_streak INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS listening_blue_streak INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS perfect_recitation_streak INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS rewards_challenge_end_at TEXT;
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS flawless_recitation_points INTEGER NOT NULL DEFAULT 10;
         ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS weekly_off_days TEXT NOT NULL DEFAULT '';
+        ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS default_reciter_id TEXT NOT NULL DEFAULT 'ar.husarymuallim';
+        ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS required_lawh_listens INTEGER NOT NULL DEFAULT 10;
         DO $$
         BEGIN
           IF NOT EXISTS (
@@ -1623,6 +1757,10 @@ export async function initDatabase(): Promise<void> {
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS session_wird_count INTEGER;
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS is_flawless INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS flawless_bonus_points DOUBLE PRECISION;
+        ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS required_listens INTEGER;
+        ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS completed_listens INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS listening_status TEXT;
+        ALTER TABLE student_wirds ADD COLUMN IF NOT EXISTS pages_count DOUBLE PRECISION;
         ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS is_late INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE notifications ADD COLUMN IF NOT EXISTS role_target TEXT;
         ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link TEXT;
@@ -1827,6 +1965,18 @@ export async function initDatabase(): Promise<void> {
   if (!userCols.some((c) => c.name === 'telegram_linked_at')) {
     await db.exec(`ALTER TABLE users ADD COLUMN telegram_linked_at TEXT;`);
   }
+  if (!userCols.some((c) => c.name === 'current_streak')) {
+    await db.exec(`ALTER TABLE users ADD COLUMN current_streak INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!userCols.some((c) => c.name === 'best_streak')) {
+    await db.exec(`ALTER TABLE users ADD COLUMN best_streak INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!userCols.some((c) => c.name === 'listening_blue_streak')) {
+    await db.exec(`ALTER TABLE users ADD COLUMN listening_blue_streak INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!userCols.some((c) => c.name === 'perfect_recitation_streak')) {
+    await db.exec(`ALTER TABLE users ADD COLUMN perfect_recitation_streak INTEGER NOT NULL DEFAULT 0;`);
+  }
   const rewardCols = await db.all<{ name: string }>(`PRAGMA table_info(rewards)`);
   if (!rewardCols.some((c) => c.name === 'challenge_id')) {
     await db.exec(`ALTER TABLE rewards ADD COLUMN challenge_id INTEGER REFERENCES reward_challenges(id) ON DELETE SET NULL;`);
@@ -1863,6 +2013,12 @@ export async function initDatabase(): Promise<void> {
   }
   if (!psCols.some((c) => c.name === 'weekly_off_days')) {
     await db.exec(`ALTER TABLE platform_settings ADD COLUMN weekly_off_days TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!psCols.some((c) => c.name === 'default_reciter_id')) {
+    await db.exec(`ALTER TABLE platform_settings ADD COLUMN default_reciter_id TEXT NOT NULL DEFAULT 'ar.husarymuallim';`);
+  }
+  if (!psCols.some((c) => c.name === 'required_lawh_listens')) {
+    await db.exec(`ALTER TABLE platform_settings ADD COLUMN required_lawh_listens INTEGER NOT NULL DEFAULT 10;`);
   }
   const challengeCols = await db.all<{ name: string }>(`PRAGMA table_info(reward_challenges)`);
   if (!challengeCols.some((c) => c.name === 'winners_published')) {
@@ -2013,6 +2169,18 @@ export async function initDatabase(): Promise<void> {
   }
   if (!wirdCols.some((c) => c.name === 'flawless_bonus_points')) {
     await db.exec(`ALTER TABLE student_wirds ADD COLUMN flawless_bonus_points REAL;`);
+  }
+  if (!wirdCols.some((c) => c.name === 'required_listens')) {
+    await db.exec(`ALTER TABLE student_wirds ADD COLUMN required_listens INTEGER;`);
+  }
+  if (!wirdCols.some((c) => c.name === 'completed_listens')) {
+    await db.exec(`ALTER TABLE student_wirds ADD COLUMN completed_listens INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!wirdCols.some((c) => c.name === 'listening_status')) {
+    await db.exec(`ALTER TABLE student_wirds ADD COLUMN listening_status TEXT;`);
+  }
+  if (!wirdCols.some((c) => c.name === 'pages_count')) {
+    await db.exec(`ALTER TABLE student_wirds ADD COLUMN pages_count REAL;`);
   }
   const attCols = await db.all<{ name: string }>(`PRAGMA table_info(attendance_records)`);
   if (!attCols.some((c) => c.name === 'is_late')) {

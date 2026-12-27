@@ -151,7 +151,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={`el-btn-press relative inline-flex items-center justify-center rounded-full border border-slate-200/80 bg-white ${
-          compact ? 'p-1.5' : 'p-2'
+          compact ? 'h-9 w-9' : 'p-2'
         } text-slate-700 shadow-xs hover:bg-sky-50 hover:text-sky-700 cursor-pointer`}
         title="الإشعارات"
         aria-label="الإشعارات"
@@ -247,7 +247,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
       {toast && (
         <div
           role="status"
-          className="fixed bottom-4 left-4 right-4 sm:right-auto sm:w-96 z-50 rounded-2xl border border-sky-200 bg-white p-3.5 shadow-[0_18px_40px_-10px_rgba(15,23,42,0.28)] flex items-start gap-3 animate-fade-up"
+          className="fixed bottom-24 lg:bottom-4 left-3 right-3 sm:left-4 sm:right-auto sm:w-96 z-50 rounded-2xl border border-sky-200 bg-white p-3.5 shadow-[0_18px_40px_-10px_rgba(15,23,42,0.28)] flex items-start gap-3 animate-fade-up"
         >
           <div className="mt-0.5 rounded-xl bg-sky-50 p-2">{renderTypeIcon(toast.type)}</div>
           <button

@@ -20,6 +20,10 @@ export interface AuthUser {
   telegram_chat_id?: string | null;
   telegram_username?: string | null;
   telegram_linked_at?: string | null;
+  current_streak?: number;
+  best_streak?: number;
+  listening_blue_streak?: number;
+  perfect_recitation_streak?: number;
 }
 
 export interface StudentWird {
@@ -47,6 +51,53 @@ export interface StudentWird {
   is_khatem?: number;
   is_flawless?: number;
   flawless_bonus_points?: number | null;
+  required_listens?: number | null;
+  completed_listens?: number;
+  listening_status?: ListeningStatusColor | null;
+  pages_count?: number | null;
+  quran_ref?: {
+    surahNumber: number | null;
+    surahNameAr: string | null;
+    ayahFrom: number | null;
+    ayahTo: number | null;
+    juzNumber: number | null;
+  };
+}
+
+export type ListeningStatusColor = 'red' | 'green' | 'blue';
+
+export interface ListeningSummary {
+  status: ListeningStatusColor;
+  completedListens: number;
+  requiredListens: number;
+  pendingWirdsCount: number;
+  blueCount: number;
+  greenCount: number;
+  redCount: number;
+  labelAr: string;
+}
+
+export type BadgeKey =
+  | 'fajr_knight'
+  | 'master_reciter'
+  | 'wird_listener'
+  | 'podium_star'
+  | 'juz_khatim'
+  | 'challenge_champion';
+
+export interface StudentBadgeItem {
+  key: BadgeKey;
+  titleAr: string;
+  emoji: string;
+  descriptionAr: string;
+  hintAr: string;
+  colorTheme: 'amber' | 'emerald' | 'sky' | 'violet' | 'rose';
+  unlocked: boolean;
+  unlockedAt: string | null;
+  awardedBy: string | null;
+  isSeen: boolean;
+  progress: number;
+  target: number;
 }
 
 export interface AuthSession {
@@ -183,6 +234,8 @@ export interface PlatformSettings {
   rewards_challenge_end_at?: string | null;
   flawless_recitation_points?: number;
   weekly_off_days?: string;
+  default_reciter_id?: string;
+  required_lawh_listens?: number;
   updated_at: string;
 }
 
@@ -214,6 +267,8 @@ export interface LeaderboardEntry {
   rewards_points: number;
   deduction_points: number;
   present_days: number;
+  current_streak?: number;
+  best_streak?: number;
 }
 
 export interface LeaderboardPayload {
@@ -439,4 +494,66 @@ export interface AppNotification {
   link?: string | null;
   is_read: number;
   created_at: string;
+}
+
+export interface PeerChallengeParticipant {
+  id: number;
+  fullName: string;
+  avatarUrl: string | null;
+  groupName: string | null;
+  currentStreak: number;
+}
+
+export interface PeerChallengeItem {
+  id: number;
+  weekKey: string;
+  status: 'pending' | 'active' | 'completed' | 'expired' | 'declined';
+  challengerId: number;
+  opponentId: number;
+  challengerScore: number;
+  opponentScore: number;
+  startsAt: string | null;
+  endsAt: string | null;
+  winnerId: string | null;
+  challengerPerfectBonus: boolean;
+  opponentPerfectBonus: boolean;
+  finalizedAt: string | null;
+  createdAt: string;
+  challenger: PeerChallengeParticipant;
+  opponent: PeerChallengeParticipant;
+}
+
+export interface PeerChallengeEventItem {
+  id: number;
+  studentId: number;
+  eventType: 'attendance' | 'blue_listening' | 'full_grade';
+  eventDate: string;
+  pointsAwarded: number;
+  createdAt: string;
+}
+
+export interface PeerChallengePayload {
+  dayInfo: {
+    dateStr: string;
+    dayOfWeek: number;
+    isSaturday: boolean;
+    weekKey: string;
+    endsAtIso: string;
+    nextSaturdayAtIso: string;
+  };
+  canSendInvite: boolean;
+  activeChallenge: PeerChallengeItem | null;
+  activeEvents: PeerChallengeEventItem[];
+  pendingIncoming: PeerChallengeItem | null;
+  pendingOutgoing: PeerChallengeItem | null;
+  history: PeerChallengeItem[];
+  opponents: Array<{
+    id: number;
+    fullName: string;
+    avatarUrl: string | null;
+    groupName: string | null;
+    isKhatem: boolean;
+    currentStreak: number;
+    busy: boolean;
+  }>;
 }

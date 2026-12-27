@@ -14,12 +14,15 @@ import {
   Film,
   Flame,
   Gift,
+  Home,
   Image as ImageIcon,
   LifeBuoy,
   LogOut,
-  Menu,
+  MoreHorizontal,
   ShieldAlert,
   Sparkles,
+  Star,
+  Swords,
   Target,
   Trophy,
   UserCog,
@@ -35,9 +38,12 @@ import type {
   AuthSession,
   AuthUser,
   DeviceAccount,
+  ListeningStatusColor,
+  ListeningSummary,
   PointsSummary,
   PreviousChallengeSummary,
   RewardChallenge,
+  StudentBadgeItem,
   StudentWird,
 } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -78,6 +84,18 @@ const PlatformTourVideoModal = lazy(() =>
 const AccountSwitcherModal = lazy(() =>
   import('./AccountSwitcherModal').then((m) => ({ default: m.AccountSwitcherModal }))
 );
+const QuranListeningPlayer = lazy(() =>
+  import('./QuranListeningPlayer').then((m) => ({ default: m.QuranListeningPlayer }))
+);
+const BadgesShowcase = lazy(() =>
+  import('./BadgesShowcase').then((m) => ({ default: m.BadgesShowcase }))
+);
+const BadgeUnlockPopup = lazy(() =>
+  import('./BadgesShowcase').then((m) => ({ default: m.BadgeUnlockPopup }))
+);
+const PeerChallengeArena = lazy(() =>
+  import('./PeerChallengeArena').then((m) => ({ default: m.PeerChallengeArena }))
+);
 
 interface StudentDashboardProps {
   session: AuthSession;
@@ -96,6 +114,7 @@ interface StudentDashboardProps {
 
 type StudentTab =
   | 'overview'
+  | 'challenges'
   | 'leaderboard'
   | 'community'
   | 'memorization'
@@ -108,6 +127,7 @@ type StudentTab =
 
 const VALID_STUDENT_TABS = new Set<StudentTab>([
   'overview',
+  'challenges',
   'leaderboard',
   'community',
   'memorization',
@@ -138,6 +158,10 @@ interface StudentDashboardPayload {
     telegram_chat_id?: string | null;
     telegram_username?: string | null;
     telegram_linked_at?: string | null;
+    current_streak?: number;
+    best_streak?: number;
+    listening_blue_streak?: number;
+    perfect_recitation_streak?: number;
   };
   academyName?: string;
   telegram?: {
@@ -167,6 +191,10 @@ interface StudentDashboardPayload {
     recorded_by_label: string;
   }>;
   wirds?: StudentWird[];
+  listeningSummary?: ListeningSummary;
+  defaultReciterId?: string;
+  requiredLawhListens?: number;
+  badges?: StudentBadgeItem[];
   attendance: Array<{
     id: number;
     attendance_date: string;
@@ -261,7 +289,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onLogout,
 }) => {
   const [activeTab, setActiveTab] = useState<StudentTab>('overview');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [data, setData] = useState<StudentDashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -296,6 +324,29 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const pillsScrollRef = useRef<HTMLDivElement | null>(null);
   const [liveDataVersion, setLiveDataVersion] = useState(0);
   const [liveUnreadNotifs, setLiveUnreadNotifs] = useState(0);
+  const [dismissedBadgePopup, setDismissedBadgePopup] = useState(false);
+
+  const unseenUnlockedBadges =
+    !dismissedBadgePopup && data?.badges
+      ? data.badges.filter((b) => b.unlocked && !b.isSeen)
+      : [];
+
+  const handleCloseBadgePopup = async () => {
+    setDismissedBadgePopup(true);
+    try {
+      await apiRequest('/api/student/badges/mark-seen', { method: 'POST' });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              badges: (prev.badges || []).map((b) => ({ ...b, isSeen: true })),
+            }
+          : prev
+      );
+    } catch {
+      // ignore non-fatal ack error
+    }
+  };
 
   const scrollTopPills = (direction: 'right' | 'left') => {
     const el = pillsScrollRef.current;
@@ -360,7 +411,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     onRemoteTab: useCallback((remoteTab: string) => {
       if (VALID_STUDENT_TABS.has(remoteTab as StudentTab)) {
         setActiveTab(remoteTab as StudentTab);
-        setMobileMenuOpen(false);
+        setMoreSheetOpen(false);
       }
     }, []),
     onRemoteDataUpdate: useCallback(() => {
@@ -517,6 +568,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       pillBadgeBg: 'bg-amber-100 text-amber-700',
     },
     {
+      id: 'challenges',
+      label: 'تحدي الصحاب والإخوة',
+      icon: <Swords className="h-4 w-4" />,
+      pillBadgeBg: 'bg-indigo-100 text-indigo-700',
+    },
+    {
       id: 'community',
       label: 'جروب المنصة',
       icon: <Users className="h-4 w-4" />,
@@ -569,6 +626,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const presentCount = data?.attendance.filter((a) => a.status === 'present').length ?? 0;
   const totalPagesRead = data?.memorization.reduce((acc, m) => acc + (Number(m.pages_count) || 0), 0) ?? 0;
   const activeTabLabel = navItems.find((n) => n.id === activeTab)?.label || 'لوحة الطالب';
+  const studentDisplayName = data?.student?.full_name || session.label || 'طالب';
+  const studentFirstName = studentDisplayName.trim().split(/\s+/)[0] || studentDisplayName;
+  const studentInitial = studentFirstName.charAt(0) || 'ط';
+  const isMoreTabActive =
+    activeTab === 'memorization' ||
+    activeTab === 'community' ||
+    activeTab === 'points' ||
+    activeTab === 'support' ||
+    activeTab === 'notifications' ||
+    activeTab === 'profile';
 
   const floatingPiP = useFloatingPiP({
     academyName: data?.academyName || 'منصة الشيخ عمارة السعدني رحمه الله',
@@ -604,42 +671,41 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         </div>
       )}
 
-      {/* Mobile Compact Header */}
-      <header className="w-full max-w-full border-b border-slate-100 bg-white/90 backdrop-blur-sm sticky top-0 z-30 lg:hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-4 py-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      {/* Mobile Compact Sticky Top Header (Single Uncrowded Row) */}
+      <header className="sticky top-0 z-30 w-full max-w-full border-b border-slate-100/90 bg-white/95 backdrop-blur-md lg:hidden">
+        <div className="flex h-15 items-center justify-between gap-2 px-3.5">
+          {/* Student Avatar + First Name */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className="flex min-w-0 items-center gap-2.5 text-right active:scale-95 transition cursor-pointer"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#00A8E8] to-[#0077A8] font-display text-base font-extrabold text-white shadow-sm ring-2 ring-sky-100">
+              {studentInitial}
+            </div>
+            <div className="min-w-0">
+              <div className="font-display text-sm font-extrabold text-slate-900 truncate leading-tight">
+                {studentFirstName}
+              </div>
+              <div className="text-[10px] font-semibold text-slate-400 truncate leading-tight">
+                {data?.student?.group_name || 'بطل المكتب'}
+              </div>
+            </div>
+          </button>
+
+          {/* Right Action Cluster: Points Pill + Notification Bell */}
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="shrink-0 rounded-xl border border-slate-200 p-2 text-slate-700"
-              aria-label="القائمة"
+              onClick={() => setActiveTab('points')}
+              className="inline-flex h-9 items-center gap-1 rounded-full border border-amber-200/90 bg-gradient-to-l from-amber-50 to-yellow-50 px-3 font-mono-num text-xs font-extrabold text-amber-800 shadow-2xs active:scale-95 transition cursor-pointer"
+              dir="ltr"
+              aria-label="رصيد النقاط"
             >
-              <Menu className="h-5 w-5" />
+              <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500 shrink-0" />
+              <span>{data?.points?.leaderboardBalance ?? data?.points?.balance ?? 0}</span>
             </button>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug truncate">
-                {data?.academyName || 'منصة الشيخ عمارة السعدني رحمه الله'}
-              </div>
-              {data?.student && (
-                <div className="text-[11px] text-slate-500 truncate">{data.student.full_name}</div>
-              )}
-            </div>
-          </div>
-          <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-            <LiveCastControl
-              compact
-              enabled={liveCast.enabled}
-              status={liveCast.status}
-              transport={liveCast.transport}
-              pusherConfigured={liveCast.pusherConfigured}
-              lastSyncAt={liveCast.lastSyncAt}
-              errorMsg={liveCast.errorMsg}
-              isPiPOpen={floatingPiP.isPiPOpen}
-              piPSupported={floatingPiP.piPSupported}
-              pipError={floatingPiP.pipError}
-              onToggleEnabled={liveCast.toggleEnabled}
-              onTogglePiP={floatingPiP.togglePiP}
-            />
+
             <NotificationCenter
               compact
               realtimeTick={realtimeTick}
@@ -651,58 +717,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 else setActiveTab('notifications');
               }}
             />
-            <button
-              type="button"
-              onClick={() => setShowTourVideo(true)}
-              className="inline-flex max-w-full items-center gap-1 rounded-xl bg-sky-600 px-2.5 py-1.5 text-[11px] font-bold text-white whitespace-nowrap"
-            >
-              <Film className="h-3.5 w-3.5 shrink-0" />
-              فيديو الشرح
-            </button>
-            {!isImpersonated && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSwitcher(true);
-                }}
-                className="max-w-full rounded-xl bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-700 whitespace-nowrap"
-              >
-                تبديل الحساب ({deviceAccounts.length})
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex max-w-full items-center gap-1 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-bold text-[#EF233C]"
-            >
-              <LogOut className="h-3.5 w-3.5 shrink-0" />
-              خروج
-            </button>
           </div>
-        </div>
-        <div className="border-t border-slate-100/80 bg-slate-50/80 px-4 py-1.5 flex items-center justify-center">
-          <TopBarClock compact />
         </div>
       </header>
 
       <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 flex-col lg:flex-row">
-        {/* Mobile Drawer Backdrop */}
-        {mobileMenuOpen && (
-          <div
-            className="fixed inset-0 z-30 bg-slate-900/40 backdrop-blur-[2px] lg:hidden"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-hidden="true"
-          />
-        )}
-
-        {/* Right Calm White Sidebar */}
-        <aside
-          className={`${
-            mobileMenuOpen
-              ? 'fixed inset-y-0 right-0 z-40 flex w-72 max-w-[85vw] h-[100dvh] flex-col bg-white p-5 shadow-2xl overflow-y-auto overscroll-contain pb-[max(1.5rem,env(safe-area-inset-bottom))]'
-              : 'hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-l lg:border-slate-100 lg:bg-white/95 lg:p-5 lg:sticky lg:top-0 lg:h-screen'
-          }`}
-        >
+        {/* Desktop Right Calm White Sidebar (Hidden on Mobile < 1024px) */}
+        <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-l lg:border-slate-100 lg:bg-white/95 lg:p-5 lg:sticky lg:top-0 lg:h-screen">
           <div className="flex items-center justify-between pb-5 border-b border-slate-100">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-emerald-200 bg-emerald-50 shadow-xs">
@@ -722,16 +743,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </div>
               </div>
             </div>
-            {mobileMenuOpen && (
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 lg:hidden"
-                aria-label="إغلاق القائمة"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            )}
           </div>
 
           <nav className="mt-5 flex-1 space-y-1.5 overflow-y-auto">
@@ -741,10 +752,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setMobileMenuOpen(false);
-                  }}
+                  onClick={() => setActiveTab(item.id)}
                   className={`el-btn-press flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-bold transition-all cursor-pointer ${
                     isActive
                       ? 'bg-gradient-to-l from-[#00A8E8] to-[#0086BA] text-white shadow-[0_8px_18px_-4px_rgba(0,168,232,0.45)]'
@@ -783,7 +791,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setMobileMenuOpen(false);
                       void onExitToAccountPortal();
                     }}
                     className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
@@ -797,10 +804,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
             <button
               type="button"
-              onClick={() => {
-                setShowTourVideo(true);
-                setMobileMenuOpen(false);
-              }}
+              onClick={() => setShowTourVideo(true)}
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-sky-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-sky-700 whitespace-nowrap cursor-pointer"
             >
               <Film className="h-3.5 w-3.5" />
@@ -809,10 +813,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('support');
-                setMobileMenuOpen(false);
-              }}
+              onClick={() => setActiveTab('support')}
               className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 cursor-pointer"
             >
               <LifeBuoy className="h-3.5 w-3.5 text-emerald-600" />
@@ -831,7 +832,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         </aside>
 
         {/* Center Main Workspace */}
-        <main className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden p-3 sm:p-6 lg:p-7 space-y-5">
+        <main className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden p-3 pb-28 sm:p-6 sm:pb-28 lg:p-7 lg:pb-7 space-y-4 sm:space-y-5">
           {/* Desktop Slim Top Bar with Clock, Live Cast & Date */}
           <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white/85 px-4 py-2.5 shadow-[0_4px_18px_-8px_rgba(15,23,42,0.06)]">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
@@ -872,8 +873,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           {/* Rotating Salawat Reminder on Every Platform Open */}
           <SalawatBanner />
 
-          {/* Top Pill Filters with Circular Arrows (matching El-Khetta) */}
-          <div className="flex w-full max-w-full min-w-0 items-center gap-2">
+          {/* Top Pill Filters with Circular Arrows (Desktop Only — Mobile Uses Fixed Bottom Bar) */}
+          <div className="hidden lg:flex w-full max-w-full min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => scrollTopPills('right')}
@@ -973,11 +974,131 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                   {(() => {
                     const memPct = Math.min(100, Math.max(12, data.memorization.length * 12));
                     const attPct = Math.min(100, Math.max(10, presentCount * 10));
+                    const studentStreak = Number(data.student.current_streak || 0);
+                    const unlockedBadgesCount = (data.badges || []).filter((b) => b.unlocked).length;
+                    const listenSum = data.listeningSummary;
+                    const listenDotClass =
+                      listenSum?.status === 'blue'
+                        ? 'bg-blue-500'
+                        : listenSum?.status === 'green'
+                        ? 'bg-emerald-500'
+                        : 'bg-rose-500';
                     return (
                       <>
+                        {/* Consistency Streak Flame & Badges Strip */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {studentStreak > 0 && (
+                            <div className="inline-flex items-center gap-1.5 rounded-full border border-orange-200 bg-gradient-to-l from-orange-50 via-amber-50 to-white px-3.5 py-1.5 text-xs font-extrabold text-orange-800 shadow-xs">
+                              <span className="animate-bounce-gentle text-sm">🔥</span>
+                              <span>ملتزم منذ</span>
+                              <span className="font-mono-num text-sm text-orange-600">{studentStreak}</span>
+                              <span>{studentStreak === 1 ? 'حلقة' : studentStreak === 2 ? 'حلقتين' : 'حلقات'}</span>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('profile')}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50/80 px-3.5 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                          >
+                            <Award className="h-3.5 w-3.5 text-amber-600" />
+                            <span>خزانة الأوسمة ({unlockedBadgesCount}/{(data.badges || []).length || 5})</span>
+                          </button>
+                          {listenSum && listenSum.pendingWirdsCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('memorization')}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50/90 px-3.5 py-1.5 text-xs font-extrabold text-sky-900 hover:bg-sky-100 transition cursor-pointer"
+                            >
+                              <span className={`h-2.5 w-2.5 rounded-full ${listenDotClass}`} />
+                              <span>استماع الورد: {listenSum.completedListens}/{listenSum.requiredListens}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('challenges')}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50/90 px-3.5 py-1.5 text-xs font-extrabold text-indigo-900 hover:bg-indigo-100 transition cursor-pointer"
+                          >
+                            <Swords className="h-3.5 w-3.5 text-indigo-600" />
+                            <span>تحدي الصحاب والإخوة ⚔️</span>
+                          </button>
+                        </div>
+                        {/* Mobile-First 2x2 Compact Stat Cards Grid */}
+                        <div className="grid grid-cols-2 gap-2.5 lg:hidden">
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('leaderboard')}
+                            className="flex items-center justify-between gap-2 rounded-2xl border border-amber-100 bg-gradient-to-l from-amber-50/90 to-white p-3.5 text-right shadow-[0_6px_18px_-10px_rgba(245,158,11,0.28)] active:scale-95 transition cursor-pointer min-h-[72px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono-num text-xl font-extrabold text-amber-600 leading-none">
+                                {data.points.leaderboardBalance ?? data.points.balance}
+                              </div>
+                              <div className="mt-1 text-[11px] font-bold text-slate-600 truncate">نقاط الليدر بورد</div>
+                            </div>
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-600">
+                              <Trophy className="h-5 w-5" />
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('rewards')}
+                            className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-100 bg-gradient-to-l from-emerald-50/90 to-white p-3.5 text-right shadow-[0_6px_18px_-10px_rgba(16,185,129,0.25)] active:scale-95 transition cursor-pointer min-h-[72px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono-num text-xl font-extrabold text-emerald-600 leading-none">
+                                {data.points.availableRewardsBalance ?? data.points.rewardsBalance ?? data.points.balance}
+                              </div>
+                              <div className="mt-1 text-[11px] font-bold text-slate-600 truncate">نقاط الجوائز</div>
+                            </div>
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600">
+                              <Gift className="h-5 w-5" />
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('points')}
+                            className="flex items-center justify-between gap-2 rounded-2xl border border-orange-100 bg-gradient-to-l from-orange-50/90 to-white p-3.5 text-right shadow-[0_6px_18px_-10px_rgba(249,115,22,0.24)] active:scale-95 transition cursor-pointer min-h-[72px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono-num text-xl font-extrabold text-orange-600 leading-none">
+                                {presentCount}
+                              </div>
+                              <div className="mt-1 text-[11px] font-bold text-slate-600 truncate">أيام الحضور</div>
+                            </div>
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-orange-600">
+                              <Flame className="h-5 w-5" />
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('memorization')}
+                            className="flex items-center justify-between gap-2 rounded-2xl border border-sky-100 bg-gradient-to-l from-sky-50/90 to-white p-3.5 text-right shadow-[0_6px_18px_-10px_rgba(0,168,232,0.24)] active:scale-95 transition cursor-pointer min-h-[72px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-display text-sm font-extrabold text-sky-700 leading-tight truncate">
+                                {data.student.is_khatem ? 'خاتم للقرآن' : `${totalPagesRead} وجه`}
+                              </div>
+                              <div className="mt-1 text-[11px] font-bold text-slate-600 truncate">المستوى / الحفظ</div>
+                            </div>
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-100 text-[#0086BA]">
+                              <BookOpen className="h-5 w-5" />
+                            </div>
+                          </button>
+                        </div>
+
                         {/* Kid-Friendly Playful Quick Action Cards */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
                           {[
+                            {
+                              id: 'rewards' as StudentTab,
+                              title: 'كتالوج المكافآت',
+                              sub: 'تحدي الهدايا',
+                              gradient: 'from-amber-400 to-orange-500',
+                              icon: <Gift className="h-6 w-6 animate-wiggle" />,
+                            },
                             {
                               id: 'memorization' as StudentTab,
                               title: 'الماضي واللوح',
@@ -986,11 +1107,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               icon: <BookOpen className="h-6 w-6 animate-bounce-gentle" />,
                             },
                             {
-                              id: 'rewards' as StudentTab,
-                              title: 'الجوائز والتحدي',
-                              sub: 'اربح هدايا رائعة',
-                              gradient: 'from-amber-400 to-orange-500',
-                              icon: <Gift className="h-6 w-6 animate-wiggle" />,
+                              id: 'ai' as StudentTab,
+                              title: 'المساعد الذكي',
+                              sub: 'اسأل واستمع لتلاوة',
+                              gradient: 'from-violet-500 to-purple-600',
+                              icon: <Sparkles className="h-6 w-6 animate-float-slow" />,
                             },
                             {
                               id: 'leaderboard' as StudentTab,
@@ -998,13 +1119,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               sub: 'نافس أبطال المكتب',
                               gradient: 'from-yellow-400 to-amber-500',
                               icon: <Trophy className="h-6 w-6 animate-bounce-gentle" />,
-                            },
-                            {
-                              id: 'ai' as StudentTab,
-                              title: 'المساعد الذكي',
-                              sub: 'اسأل واستمع لتلاوة',
-                              gradient: 'from-violet-500 to-purple-600',
-                              icon: <Sparkles className="h-6 w-6 animate-float-slow" />,
                             },
                             {
                               id: 'community' as StudentTab,
@@ -1025,7 +1139,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                               key={card.id}
                               type="button"
                               onClick={() => setActiveTab(card.id)}
-                              className={`el-btn-press el-card-hover group flex flex-col items-center justify-center gap-2 rounded-3xl bg-gradient-to-br ${card.gradient} p-4 text-center text-white shadow-[0_12px_24px_-10px_rgba(15,23,42,0.22)] cursor-pointer`}
+                              className={`el-btn-press el-card-hover group flex min-h-[104px] sm:min-h-[116px] flex-col items-center justify-center gap-2 rounded-3xl bg-gradient-to-br ${card.gradient} p-3.5 sm:p-4 text-center text-white shadow-[0_12px_24px_-10px_rgba(15,23,42,0.22)] active:scale-95 transition cursor-pointer`}
                             >
                               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/25 backdrop-blur-xs">
                                 {card.icon}
@@ -1307,6 +1421,17 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 </Suspense>
               )}
 
+              {/* 1v1 FRIENDLY PEER & SIBLING WEEKLY CHALLENGE ("تحدي الصحاب والإخوة") */}
+              {activeTab === 'challenges' && (
+                <Suspense fallback={<div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">جاري تحميل ساحة التحديات...</div>}>
+                  <PeerChallengeArena
+                    currentUserId={data.student.id}
+                    realtimeTick={realtimeTick}
+                    onChallengeChange={() => void loadDashboard()}
+                  />
+                </Suspense>
+              )}
+
               {/* PLATFORM COMMUNITY GROUP CHAT */}
               {activeTab === 'community' && (
                 <Suspense fallback={<div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">جاري تحميل جروب المنصة...</div>}>
@@ -1327,6 +1452,34 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         `اليوم (${data.scheduleStatus.dayNameAr}) إجازة — لا يوجد تسميع للطلاب اليوم.`}
                     </div>
                   )}
+
+                  {/* Interactive Quran Listening Player ("مصحف الاستماع ووردي اليومي") */}
+                  <Suspense fallback={null}>
+                    <QuranListeningPlayer
+                      wirds={data.wirds || []}
+                      defaultReciterId={data.defaultReciterId || 'ar.husarymuallim'}
+                      onListeningProgress={({ wirdId, completedListens, requiredListens, listeningStatus, unlockedBadges }) => {
+                        setData((prev) => {
+                          if (!prev) return prev;
+                          const nextWirds = (prev.wirds || []).map((w) =>
+                            w.id === wirdId
+                              ? {
+                                  ...w,
+                                  completed_listens: completedListens,
+                                  required_listens: requiredListens,
+                                  listening_status: listeningStatus,
+                                }
+                              : w
+                          );
+                          return { ...prev, wirds: nextWirds };
+                        });
+                        if (unlockedBadges && unlockedBadges.length > 0) {
+                          setDismissedBadgePopup(false);
+                        }
+                        void loadDashboard();
+                      }}
+                    />
+                  </Suspense>
 
                   {/* Pending Daily Wirds */}
                   <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)]">
@@ -1489,101 +1642,201 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     {data.points.transactions.length === 0 ? (
                       <p className="text-sm text-slate-500">لا توجد معاملات نقاط مسجلة حتى الآن.</p>
                     ) : (
-                      <div className="overflow-x-auto w-full max-w-full">
-                        <table className="w-full text-right text-sm">
-                          <thead className="border-b border-slate-200 text-xs text-slate-500">
-                            <tr>
-                              <th className="py-2.5 px-3">النوع</th>
-                              <th className="py-2.5 px-3">الرصيد المتأثر</th>
-                              <th className="py-2.5 px-3">القيمة</th>
-                              <th className="py-2.5 px-3">البيان والسبب</th>
-                              <th className="py-2.5 px-3">تاريخ الحضور</th>
-                              <th className="py-2.5 px-3">بواسطة</th>
-                              <th className="py-2.5 px-3">الوقت</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {data.points.transactions.map((tx) => {
-                              const scope = tx.wallet_scope || 'both';
-                              return (
-                                <tr key={tx.id}>
-                                  <td className="py-2.5 px-3 text-xs font-medium">
-                                    {CATEGORY_LABELS[tx.category] || tx.category}
-                                  </td>
-                                  <td className="py-2.5 px-3 text-[11px] font-bold whitespace-nowrap">
-                                    {scope === 'rewards_only' ? (
-                                      <span className="rounded-md bg-violet-50 px-2 py-0.5 text-violet-800">
-                                        نقاط الجوائز فقط
-                                      </span>
-                                    ) : scope === 'leaderboard_only' ? (
-                                      <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-800">
-                                        الليدر بورد فقط
-                                      </span>
-                                    ) : (
-                                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
-                                        الليدر بورد + الجوائز
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td
-                                    className={`py-2.5 px-3 font-mono-num font-bold ${
-                                      tx.amount >= 0 ? 'text-emerald-700' : 'text-red-700'
-                                    }`}
+                      <>
+                        {/* Mobile Stacked Cards */}
+                        <div className="md:hidden space-y-2.5">
+                          {data.points.transactions.map((tx) => {
+                            const scope = tx.wallet_scope || 'both';
+                            return (
+                              <div
+                                key={tx.id}
+                                className="rounded-2xl border border-slate-100 bg-[#F8FAFC] p-3.5 space-y-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-extrabold text-slate-900">
+                                      {CATEGORY_LABELS[tx.category] || tx.category}
+                                    </div>
+                                    <div className="mt-0.5 text-[11px] text-slate-600 leading-relaxed">
+                                      {tx.reason}
+                                    </div>
+                                  </div>
+                                  <span
                                     dir="ltr"
+                                    className={`shrink-0 rounded-full px-2.5 py-1 font-mono-num text-xs font-extrabold ${
+                                      tx.amount >= 0
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-rose-100 text-rose-800'
+                                    }`}
                                   >
                                     {tx.amount > 0 ? `+${tx.amount}` : tx.amount}
-                                  </td>
-                                  <td className="py-2.5 px-3 text-xs text-slate-700">{tx.reason}</td>
-                                  <td className="py-2.5 px-3 font-mono-num text-xs">{tx.attendance_date || '—'}</td>
-                                  <td className="py-2.5 px-3 text-xs text-slate-500">{tx.created_by_label}</td>
-                                  <td className="py-2.5 px-3 text-xs text-slate-500">
-                                    {formatArabicDateTime(tx.created_at)}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200/70 pt-2 text-[10px] text-slate-500">
+                                  <span
+                                    className={`rounded-md px-2 py-0.5 font-bold ${
+                                      scope === 'rewards_only'
+                                        ? 'bg-violet-50 text-violet-800'
+                                        : scope === 'leaderboard_only'
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : 'bg-white text-slate-700 border border-slate-200'
+                                    }`}
+                                  >
+                                    {scope === 'rewards_only'
+                                      ? 'الجوائز فقط'
+                                      : scope === 'leaderboard_only'
+                                      ? 'الليدر بورد فقط'
+                                      : 'الليدر بورد + الجوائز'}
+                                  </span>
+                                  <span className="font-mono-num">{tx.attendance_date || formatArabicDateTime(tx.created_at)}</span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Desktop Table */}
+                        <div className="hidden md:block overflow-x-auto w-full max-w-full">
+                          <table className="w-full text-right text-sm">
+                            <thead className="border-b border-slate-200 text-xs text-slate-500">
+                              <tr>
+                                <th className="py-2.5 px-3">النوع</th>
+                                <th className="py-2.5 px-3">الرصيد المتأثر</th>
+                                <th className="py-2.5 px-3">القيمة</th>
+                                <th className="py-2.5 px-3">البيان والسبب</th>
+                                <th className="py-2.5 px-3">تاريخ الحضور</th>
+                                <th className="py-2.5 px-3">بواسطة</th>
+                                <th className="py-2.5 px-3">الوقت</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {data.points.transactions.map((tx) => {
+                                const scope = tx.wallet_scope || 'both';
+                                return (
+                                  <tr key={tx.id}>
+                                    <td className="py-2.5 px-3 text-xs font-medium">
+                                      {CATEGORY_LABELS[tx.category] || tx.category}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-[11px] font-bold whitespace-nowrap">
+                                      {scope === 'rewards_only' ? (
+                                        <span className="rounded-md bg-violet-50 px-2 py-0.5 text-violet-800">
+                                          نقاط الجوائز فقط
+                                        </span>
+                                      ) : scope === 'leaderboard_only' ? (
+                                        <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-800">
+                                          الليدر بورد فقط
+                                        </span>
+                                      ) : (
+                                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
+                                          الليدر بورد + الجوائز
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td
+                                      className={`py-2.5 px-3 font-mono-num font-bold ${
+                                        tx.amount >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                      }`}
+                                      dir="ltr"
+                                    >
+                                      {tx.amount > 0 ? `+${tx.amount}` : tx.amount}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-xs text-slate-700">{tx.reason}</td>
+                                    <td className="py-2.5 px-3 font-mono-num text-xs">{tx.attendance_date || '—'}</td>
+                                    <td className="py-2.5 px-3 text-xs text-slate-500">{tx.created_by_label}</td>
+                                    <td className="py-2.5 px-3 text-xs text-slate-500">
+                                      {formatArabicDateTime(tx.created_at)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
                     )}
                   </div>
 
-                  <div className="el-card-hover rounded-[24px] border border-slate-100 bg-white p-6 shadow-[0_10px_32px_-12px_rgba(15,23,42,0.06)]">
+                  <div className="el-card-hover rounded-[24px] border border-slate-100 bg-white p-4 sm:p-6 shadow-[0_10px_32px_-12px_rgba(15,23,42,0.06)]">
                     <h2 className="text-base font-extrabold text-slate-900 mb-4">سجل الحضور والغياب</h2>
                     {data.attendance.length === 0 ? (
                       <p className="text-sm text-slate-500">لا توجد سجلات حضور حتى الآن.</p>
                     ) : (
-                      <div className="overflow-x-auto w-full max-w-full">
-                        <table className="w-full text-right text-sm">
-                          <thead className="border-b border-slate-200 text-xs text-slate-500">
-                            <tr>
-                              <th className="py-2.5 px-3">التاريخ</th>
-                              <th className="py-2.5 px-3">الحالة</th>
-                              <th className="py-2.5 px-3">السبب / الملاحظة</th>
-                              <th className="py-2.5 px-3">المسجل</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {data.attendance.map((att) => (
-                              <tr key={att.id}>
-                                <td className="py-2.5 px-3 font-mono-num text-xs">{att.attendance_date}</td>
-                                <td className="py-2.5 px-3 font-medium">
-                                  {att.status === 'present' && Boolean(att.is_late) && (
-                                    <span className="text-orange-700 font-bold">حاضر (متأخر -10 نقاط)</span>
-                                  )}
-                                  {att.status === 'present' && !att.is_late && (
-                                    <span className="text-emerald-700">حاضر</span>
-                                  )}
-                                  {att.status === 'absent' && <span className="text-red-700">غائب (-20 نقطة)</span>}
-                                  {att.status === 'excused' && <span className="text-amber-700">غياب بعذر</span>}
-                                </td>
-                                <td className="py-2.5 px-3 text-xs text-slate-600">{att.reason || '—'}</td>
-                                <td className="py-2.5 px-3 text-xs text-slate-500">{att.recorded_by_label}</td>
+                      <>
+                        {/* Mobile Stacked Cards */}
+                        <div className="md:hidden space-y-2.5">
+                          {data.attendance.map((att) => (
+                            <div
+                              key={att.id}
+                              className="flex items-start justify-between gap-3 rounded-2xl border border-slate-100 bg-[#F8FAFC] p-3.5"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="font-mono-num text-xs font-extrabold text-slate-900">
+                                  {att.attendance_date}
+                                </div>
+                                {att.reason && (
+                                  <div className="text-[11px] text-slate-600 leading-relaxed">{att.reason}</div>
+                                )}
+                                <div className="text-[10px] text-slate-400">المسجل: {att.recorded_by_label}</div>
+                              </div>
+                              <div className="shrink-0">
+                                {att.status === 'present' && Boolean(att.is_late) && (
+                                  <span className="inline-block rounded-full bg-orange-100 px-2.5 py-1 text-[11px] font-extrabold text-orange-800">
+                                    متأخر (-10)
+                                  </span>
+                                )}
+                                {att.status === 'present' && !att.is_late && (
+                                  <span className="inline-block rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-extrabold text-emerald-800">
+                                    حاضر ✓
+                                  </span>
+                                )}
+                                {att.status === 'absent' && (
+                                  <span className="inline-block rounded-full bg-rose-100 px-2.5 py-1 text-[11px] font-extrabold text-rose-800">
+                                    غائب (-20)
+                                  </span>
+                                )}
+                                {att.status === 'excused' && (
+                                  <span className="inline-block rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-800">
+                                    بعذر
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Desktop Table */}
+                        <div className="hidden md:block overflow-x-auto w-full max-w-full">
+                          <table className="w-full text-right text-sm">
+                            <thead className="border-b border-slate-200 text-xs text-slate-500">
+                              <tr>
+                                <th className="py-2.5 px-3">التاريخ</th>
+                                <th className="py-2.5 px-3">الحالة</th>
+                                <th className="py-2.5 px-3">السبب / الملاحظة</th>
+                                <th className="py-2.5 px-3">المسجل</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {data.attendance.map((att) => (
+                                <tr key={att.id}>
+                                  <td className="py-2.5 px-3 font-mono-num text-xs">{att.attendance_date}</td>
+                                  <td className="py-2.5 px-3 font-medium">
+                                    {att.status === 'present' && Boolean(att.is_late) && (
+                                      <span className="text-orange-700 font-bold">حاضر (متأخر -10 نقاط)</span>
+                                    )}
+                                    {att.status === 'present' && !att.is_late && (
+                                      <span className="text-emerald-700">حاضر</span>
+                                    )}
+                                    {att.status === 'absent' && <span className="text-red-700">غائب (-20 نقطة)</span>}
+                                    {att.status === 'excused' && <span className="text-amber-700">غياب بعذر</span>}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-xs text-slate-600">{att.reason || '—'}</td>
+                                  <td className="py-2.5 px-3 text-xs text-slate-500">{att.recorded_by_label}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1687,7 +1940,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         لا توجد جوائز مضافة في هذا التحدي حالياً.
                       </div>
                     ) : (
-                      <div className="space-y-4">
+                      <div className="grid grid-cols-2 lg:grid-cols-1 gap-2.5 sm:gap-4">
                         {data.rewards.map((rw, idx) => {
                           const gallery =
                             rw.images && rw.images.length > 0
@@ -1722,13 +1975,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             ctaLabel = 'نفدت الكمية';
                             canClaim = false;
                           } else if (isTotalPoolFull) {
-                            ctaLabel = isExclusiveOneChance ? 'تم حجز الفرصة 100%' : 'اكتملت الفرص المتاحة';
+                            ctaLabel = isExclusiveOneChance ? 'محجوز 100%' : 'اكتملت الفرص';
                             canClaim = false;
                           } else if (myRemaining <= 0) {
                             ctaLabel = 'استنفدت فرصك';
                             canClaim = false;
                           } else if (insufficientPoints) {
-                            ctaLabel = 'رصيدك مش كفاية';
+                            ctaLabel = 'رصيدك لا يكفي';
                             canClaim = false;
                           }
 
@@ -1736,20 +1989,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             <div
                               key={rw.id}
                               style={{ animationDelay: `${Math.min(idx * 60, 360)}ms` }}
-                              className="animate-fade-slide-up el-card-hover rounded-[26px] border border-white bg-white p-4 sm:p-5 shadow-[0_10px_32px_-12px_rgba(15,23,42,0.08)]"
+                              className="animate-fade-slide-up el-card-hover flex flex-col rounded-[22px] sm:rounded-[26px] border border-white bg-white p-2.5 sm:p-5 shadow-[0_10px_32px_-12px_rgba(15,23,42,0.08)]"
                             >
-                              <div className="flex flex-col sm:flex-row items-stretch gap-4 sm:gap-5">
-                                {/* Right Thumbnail Tile (matching reference layout) */}
-                                <div className="relative w-full sm:w-44 h-40 shrink-0 overflow-hidden rounded-2xl bg-[#F4F8FB] border border-slate-100 flex items-center justify-center group">
+                              <div className="flex flex-1 flex-col lg:flex-row items-stretch gap-2.5 sm:gap-5">
+                                {/* Thumbnail Tile */}
+                                <div className="relative w-full lg:w-44 h-28 sm:h-40 shrink-0 overflow-hidden rounded-2xl bg-[#F4F8FB] border border-slate-100 flex items-center justify-center group">
                                   {/* Top-Right Stock Pill */}
-                                  <span className="absolute top-2.5 right-2.5 z-10 rounded-full bg-[#8D9916] px-2.5 py-0.5 text-[11px] font-extrabold text-white shadow-xs">
+                                  <span className="absolute top-1.5 right-1.5 sm:top-2.5 sm:right-2.5 z-10 rounded-full bg-[#8D9916] px-2 sm:px-2.5 py-0.5 text-[10px] sm:text-[11px] font-extrabold text-white shadow-xs">
                                     {rw.stock === 1 ? '1 جائزة' : `${rw.stock} جوائز`}
                                   </span>
 
                                   {/* Top-Left Multi-image count badge */}
                                   {gallery.length > 1 && (
-                                    <span className="absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2 py-0.5 text-[10px] font-bold text-white">
-                                      <ImageIcon className="h-3 w-3" />
+                                    <span className="absolute top-1.5 left-1.5 sm:top-2.5 sm:left-2.5 z-10 inline-flex items-center gap-0.5 rounded-full bg-slate-900/75 px-1.5 sm:px-2 py-0.5 text-[9px] sm:text-[10px] font-bold text-white">
+                                      <ImageIcon className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                                       {activeImgIdx + 1}/{gallery.length}
                                     </span>
                                   )}
@@ -1766,18 +2019,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                           index: activeImgIdx,
                                         })
                                       }
-                                      className="h-full w-full object-contain p-2 transition-transform duration-300 group-hover:scale-105 cursor-pointer"
+                                      className="h-full w-full object-contain p-1.5 sm:p-2 transition-transform duration-300 group-hover:scale-105 cursor-pointer"
                                     />
                                   ) : (
                                     <div className="flex flex-col items-center justify-center text-sky-400">
-                                      <Gift className="h-12 w-12 animate-float-slow" />
-                                      <span className="mt-1 text-[11px] font-bold text-slate-400">هدية مميزة</span>
+                                      <Gift className="h-9 w-9 sm:h-12 sm:w-12 animate-float-slow" />
+                                      <span className="mt-1 text-[10px] sm:text-[11px] font-bold text-slate-400">هدية مميزة</span>
                                     </div>
                                   )}
 
                                   {/* Quick Prev/Next Dots when multiple photos exist */}
                                   {gallery.length > 1 && (
-                                    <div className="absolute bottom-2.5 right-2.5 z-10 flex items-center gap-1 rounded-full bg-white/90 px-2 py-1 shadow-xs">
+                                    <div className="hidden sm:flex absolute bottom-2.5 right-2.5 z-10 items-center gap-1 rounded-full bg-white/90 px-2 py-1 shadow-xs">
                                       {gallery.map((_, imgIdx) => (
                                         <button
                                           key={imgIdx}
@@ -1806,44 +2059,45 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                         })
                                       }
                                       title="معاينة صور الجائزة"
-                                      className="el-btn-press absolute bottom-2.5 left-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#0086BA] shadow-md border border-slate-100 hover:bg-sky-50 cursor-pointer"
+                                      className="el-btn-press absolute bottom-1.5 left-1.5 sm:bottom-2.5 sm:left-2.5 z-10 flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white text-[#0086BA] shadow-md border border-slate-100 hover:bg-sky-50 cursor-pointer"
                                     >
-                                      <ZoomIn className="h-4 w-4" />
+                                      <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                                     </button>
                                   )}
                                 </div>
 
-                                {/* Left Details & Actions Column */}
-                                <div className="flex flex-1 flex-col justify-between gap-3">
+                                {/* Details & Actions Column */}
+                                <div className="flex flex-1 flex-col justify-between gap-2 sm:gap-3 min-w-0">
                                   {/* Title + Points Cost Badge */}
-                                  <div className="flex flex-wrap items-start justify-between gap-2">
-                                    <div>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-start sm:justify-between gap-1.5 sm:gap-2">
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <h3 className="text-xs sm:text-base lg:text-lg font-extrabold text-slate-900 leading-snug line-clamp-2">
                                           {rw.title}
                                         </h3>
                                         {isExclusiveOneChance && (
-                                          <span className="rounded-full bg-gradient-to-l from-amber-500 to-orange-500 px-2.5 py-0.5 text-[10px] font-extrabold text-white shadow-2xs">
+                                          <span className="hidden sm:inline-block rounded-full bg-gradient-to-l from-amber-500 to-orange-500 px-2.5 py-0.5 text-[10px] font-extrabold text-white shadow-2xs">
                                             فرصة واحدة · مضمونة 100%
                                           </span>
                                         )}
                                       </div>
                                       {rw.description && (
-                                        <p className="mt-0.5 text-xs text-slate-500">{rw.description}</p>
+                                        <p className="hidden sm:block mt-0.5 text-xs text-slate-500">{rw.description}</p>
                                       )}
                                     </div>
 
-                                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200/80 bg-[#FFF8E6] px-3 py-1 text-xs font-extrabold text-amber-800 shrink-0">
-                                      <Coins className="h-3.5 w-3.5 text-amber-500" />
+                                    <span className="inline-flex w-fit items-center gap-1 rounded-full border border-amber-200/80 bg-[#FFF8E6] px-2 sm:px-3 py-0.5 sm:py-1 text-[11px] sm:text-xs font-extrabold text-amber-800 shrink-0">
+                                      <Coins className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-amber-500" />
                                       <span className="font-mono-num">{rw.points_cost}</span>
-                                      <span>لكل فرصة</span>
+                                      <span className="hidden sm:inline">لكل فرصة</span>
+                                      <span className="sm:hidden text-[10px]">نقطة</span>
                                     </span>
                                   </div>
 
                                   {/* Remaining Chances + Progress Bar */}
-                                  <div className="space-y-1.5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                                      <span className="text-slate-600">
+                                  <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] sm:text-xs font-bold">
+                                      <span className="text-slate-600 truncate">
                                         {myRemaining > 0 && !isTotalPoolFull ? (
                                           <>
                                             ليك{' '}
@@ -1852,23 +2106,17 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                           </>
                                         ) : (
                                           <span className="text-slate-500">
-                                            {isTotalPoolFull ? 'اكتمل عدد الفرص المسموح' : 'استنفدت فرصك'}
-                                          </span>
-                                        )}
-                                        {myUsed > 0 && (
-                                          <span className="mr-2 text-[11px] text-emerald-700">
-                                            (شاركت بـ <span className="font-mono-num">{myUsed}</span>{' '}
-                                            {myUsed === 1 ? 'فرصة' : 'فرص'})
+                                            {isTotalPoolFull ? 'اكتملت الفرص' : 'استنفدت فرصك'}
                                           </span>
                                         )}
                                       </span>
-                                      <span className="font-mono-num text-[11px] text-slate-400">
+                                      <span className="hidden sm:inline font-mono-num text-[11px] text-slate-400">
                                         {totalLimit !== null
                                           ? `إجمالي المشاركات: ${totalClaims} / ${totalLimit}`
                                           : `الحد لكل طالب: ${maxChances} · المشاركات: ${totalClaims}`}
                                       </span>
                                     </div>
-                                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#EEF2F6]">
+                                    <div className="h-2 sm:h-2.5 w-full overflow-hidden rounded-full bg-[#EEF2F6]">
                                       <div
                                         className="h-full rounded-full bg-gradient-to-l from-[#00A8E8] to-[#8D9916] transition-all duration-500"
                                         style={{ width: `${Math.max(myUsed > 0 || totalClaims > 0 ? 8 : 0, progressPct)}%` }}
@@ -1876,9 +2124,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                     </div>
                                   </div>
 
-                                  {/* Visible Claimers Strip so other students see who claimed chances */}
+                                  {/* Visible Claimers Strip (compact on sm+) */}
                                   {rw.claimers && rw.claimers.length > 0 && (
-                                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F8FAFC] border border-slate-100 px-3 py-2 text-[11px]">
+                                    <div className="hidden sm:flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F8FAFC] border border-slate-100 px-3 py-2 text-[11px]">
                                       <span className="font-extrabold text-slate-600">
                                         الطلاب المشاركون في هذه الجائزة:
                                       </span>
@@ -1900,18 +2148,18 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                                     </div>
                                   )}
 
-                                  {/* Full-width Olive CTA Pill */}
+                                  {/* Full-width Olive CTA Pill (One-Tap Friendly) */}
                                   <button
                                     type="button"
                                     disabled={!canClaim || isClaiming}
                                     onClick={() => void handleRequestReward(rw.id)}
-                                    className={`el-btn-press w-full rounded-full py-2.5 text-xs sm:text-sm font-extrabold transition cursor-pointer ${
+                                    className={`el-btn-press w-full min-h-[44px] rounded-full px-2 py-2 sm:py-2.5 text-[11px] sm:text-sm font-extrabold transition active:scale-95 cursor-pointer ${
                                       canClaim
                                         ? 'bg-gradient-to-l from-[#94A115] to-[#7F8B11] text-white shadow-[0_8px_18px_-6px_rgba(141,153,22,0.55)] hover:brightness-105'
                                         : 'bg-[#EEF2F6] text-slate-500 cursor-not-allowed'
                                     }`}
                                   >
-                                    {isClaiming ? 'جاري تسجيل فرصتك...' : ctaLabel}
+                                    {isClaiming ? 'جاري التسجيل...' : ctaLabel}
                                   </button>
                                 </div>
                               </div>
@@ -1970,7 +2218,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               {/* AI ASSISTANT */}
               {activeTab === 'ai' && (
                 <Suspense fallback={<div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500">جاري تحميل المساعد الذكي...</div>}>
-                  <AIVoiceAssistant isSheikh={false} isTeam={false} aiEnabled={data?.aiEnabled ?? true} />
+                  <AIVoiceAssistant
+                    isSheikh={false}
+                    isTeam={false}
+                    aiEnabled={data?.aiEnabled ?? true}
+                    userKey={`${session.kind}_${session.role}_${session.impersonation?.studentId ?? session.user?.id ?? 'student'}`}
+                  />
                 </Suspense>
               )}
 
@@ -2163,15 +2416,24 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     requireCurrentPassword={false}
                     onSuccess={(msg) => setToast(msg)}
                   />
+
+                  {/* Kid-Friendly Achievement Badges Showcase ("خزانة الأوسمة") */}
+                  <Suspense fallback={null}>
+                    <BadgesShowcase
+                      badges={data.badges || []}
+                      currentStreak={Number(data.student.current_streak || 0)}
+                      bestStreak={Number(data.student.best_streak || 0)}
+                    />
+                  </Suspense>
                 </div>
               )}
             </div>
           )}
         </main>
 
-        {/* Left Floating Calm Stats Rail (matching El-Khetta reference) */}
+        {/* Left Floating Calm Stats Rail (Desktop Only — Mobile Shows 2x2 Grid at Top of Overview) */}
         {data && (
-          <aside className="w-full xl:w-64 shrink-0 p-4 sm:px-6 lg:p-6 lg:pr-0">
+          <aside className="hidden lg:block w-full lg:w-60 xl:w-64 shrink-0 p-4 sm:px-6 lg:p-6 lg:pr-0">
             <div className="animate-fade-slide-up rounded-[26px] bg-white p-4 shadow-[0_12px_34px_-10px_rgba(15,23,42,0.08)] border border-white space-y-3.5 sticky top-6">
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="el-card-hover flex items-center justify-between rounded-2xl bg-[#F8FAFC] border border-slate-100/80 p-3">
@@ -2264,6 +2526,267 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         )}
       </div>
 
+      {/* MOBILE FIXED BOTTOM NAVIGATION BAR (Native App Style) */}
+      <nav
+        aria-label="التنقل السريع"
+        className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 backdrop-blur-md shadow-[0_-6px_24px_-8px_rgba(15,23,42,0.12)] pb-[max(0.35rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="mx-auto grid max-w-lg grid-cols-5 items-stretch px-1 pt-1">
+          {[
+            { id: 'overview' as const, label: 'الرئيسية', icon: <Home className="h-5 w-5" /> },
+            { id: 'leaderboard' as const, label: 'لوحة الشرف', icon: <Trophy className="h-5 w-5" /> },
+            { id: 'rewards' as const, label: 'الجوائز', icon: <Gift className="h-5 w-5" /> },
+            { id: 'ai' as const, label: 'المساعد الذكي', icon: <Sparkles className="h-5 w-5" /> },
+          ].map((item) => {
+            const active = activeTab === item.id && !moreSheetOpen;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMoreSheetOpen(false);
+                  setActiveTab(item.id);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl px-1 py-1 text-[10px] font-extrabold transition active:scale-95 cursor-pointer ${
+                  active ? 'text-[#0086BA]' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <span
+                  className={`flex h-8 w-11 items-center justify-center rounded-2xl transition-colors ${
+                    active ? 'bg-sky-100 text-[#0086BA]' : 'text-slate-500'
+                  }`}
+                >
+                  {item.icon}
+                </span>
+                <span className="truncate max-w-full leading-tight">{item.label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setMoreSheetOpen((v) => !v)}
+            className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl px-1 py-1 text-[10px] font-extrabold transition active:scale-95 cursor-pointer ${
+              moreSheetOpen || isMoreTabActive ? 'text-[#0086BA]' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <span
+              className={`relative flex h-8 w-11 items-center justify-center rounded-2xl transition-colors ${
+                moreSheetOpen || isMoreTabActive ? 'bg-sky-100 text-[#0086BA]' : 'text-slate-500'
+              }`}
+            >
+              <MoreHorizontal className="h-5 w-5" />
+              {(unreadNotifs > 0 || pendingWirds.length > 0) && (
+                <span className="absolute top-1 left-2 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white" />
+              )}
+            </span>
+            <span className="truncate max-w-full leading-tight">المزيد</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* MOBILE SLIDE-UP "المزيد" DRAWER SHEET */}
+      {moreSheetOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-[2px]"
+          onClick={() => setMoreSheetOpen(false)}
+        >
+          <div
+            className="animate-slide-up-sheet w-full max-w-lg max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-[28px] bg-white px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drag Handle */}
+            <div className="mx-auto h-1.5 w-12 rounded-full bg-slate-200" />
+
+            {/* Sheet Header */}
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#00A8E8] to-[#0077A8] font-display text-lg font-extrabold text-white shadow-xs">
+                  {studentInitial}
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display text-base font-extrabold text-slate-900 truncate">
+                    {studentDisplayName}
+                  </div>
+                  <div className="text-[11px] font-semibold text-slate-500 truncate">
+                    {data?.student?.student_code || 'حساب الطالب'} · {data?.academyName || 'مكتب الشيخ عمارة السعدني'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreSheetOpen(false)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 active:scale-95 transition cursor-pointer"
+                aria-label="إغلاق القائمة"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Clock & Live Cast Utilities */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 border border-slate-100 px-3 py-2">
+              <TopBarClock compact />
+              <LiveCastControl
+                compact
+                enabled={liveCast.enabled}
+                status={liveCast.status}
+                transport={liveCast.transport}
+                pusherConfigured={liveCast.pusherConfigured}
+                lastSyncAt={liveCast.lastSyncAt}
+                errorMsg={liveCast.errorMsg}
+                isPiPOpen={floatingPiP.isPiPOpen}
+                piPSupported={floatingPiP.piPSupported}
+                pipError={floatingPiP.pipError}
+                onToggleEnabled={liveCast.toggleEnabled}
+                onTogglePiP={floatingPiP.togglePiP}
+              />
+            </div>
+
+            {/* Main Extra Pages Grid */}
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                {
+                  id: 'challenges' as StudentTab,
+                  label: 'تحدي الصحاب ⚔️',
+                  badge: 0,
+                  icon: <Swords className="h-5 w-5" />,
+                  color: 'bg-indigo-50 text-indigo-700 border-indigo-100',
+                },
+                {
+                  id: 'memorization' as StudentTab,
+                  label: 'الماضي واللوح',
+                  badge: pendingWirds.length > 0 ? pendingWirds.length : 0,
+                  icon: <CalendarCheck className="h-5 w-5" />,
+                  color: 'bg-pink-50 text-[#A63A79] border-pink-100',
+                },
+                {
+                  id: 'community' as StudentTab,
+                  label: 'جروب المنصة',
+                  badge: 0,
+                  icon: <Users className="h-5 w-5" />,
+                  color: 'bg-emerald-50 text-emerald-700 border-emerald-100',
+                },
+                {
+                  id: 'points' as StudentTab,
+                  label: 'النقاط والحضور',
+                  badge: 0,
+                  icon: <Award className="h-5 w-5" />,
+                  color: 'bg-indigo-50 text-indigo-700 border-indigo-100',
+                },
+                {
+                  id: 'support' as StudentTab,
+                  label: 'تواصل مع الدعم',
+                  badge: 0,
+                  icon: <LifeBuoy className="h-5 w-5" />,
+                  color: 'bg-teal-50 text-teal-700 border-teal-100',
+                },
+                {
+                  id: 'notifications' as StudentTab,
+                  label: 'الإشعارات',
+                  badge: unreadNotifs,
+                  icon: <Bell className="h-5 w-5" />,
+                  color: 'bg-orange-50 text-orange-700 border-orange-100',
+                },
+                {
+                  id: 'profile' as StudentTab,
+                  label: 'حسابي',
+                  badge: 0,
+                  icon: <UserCog className="h-5 w-5" />,
+                  color: 'bg-slate-50 text-slate-700 border-slate-200',
+                },
+              ].map((item) => {
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMoreSheetOpen(false);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className={`relative flex min-h-[58px] items-center gap-2.5 rounded-2xl border px-3 py-2.5 text-right text-xs font-extrabold active:scale-95 transition cursor-pointer ${
+                      isActive
+                        ? 'border-[#00A8E8] bg-sky-50 text-[#0086BA] ring-1 ring-[#00A8E8]'
+                        : `${item.color}`
+                    }`}
+                  >
+                    <span className="shrink-0">{item.icon}</span>
+                    <span className="truncate">{item.label}</span>
+                    {item.badge > 0 && (
+                      <span className="mr-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1.5 font-mono-num text-[10px] font-extrabold text-white">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Extra Actions */}
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="flex justify-center">
+                <PWAInstallButton />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreSheetOpen(false);
+                  setShowTourVideo(true);
+                }}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-sky-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-xs active:scale-95 transition cursor-pointer"
+              >
+                <Film className="h-4 w-4" />
+                فيديو شرح المنصة
+              </button>
+
+              {!isImpersonated && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreSheetOpen(false);
+                      setShowSwitcher(true);
+                    }}
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-l from-[#A855F7] to-[#8B5CF6] px-4 py-2.5 text-xs font-extrabold text-white shadow-xs active:scale-95 transition cursor-pointer"
+                  >
+                    <ArrowLeftRight className="h-4 w-4" />
+                    تبديل الحساب ({deviceAccounts.length})
+                  </button>
+                  {onExitToAccountPortal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreSheetOpen(false);
+                        void onExitToAccountPortal();
+                      }}
+                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-extrabold text-emerald-800 active:scale-95 transition cursor-pointer"
+                    >
+                      <UserPlus className="h-4 w-4" />
+                      إضافة حساب آخر
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreSheetOpen(false);
+                  void onLogout();
+                }}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-100 bg-rose-50 px-4 py-2.5 text-xs font-extrabold text-[#EF233C] active:scale-95 transition cursor-pointer"
+              >
+                <LogOut className="h-4 w-4" />
+                تسجيل الخروج
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* UNIFIED ACCOUNT SWITCHER MODAL */}
       {showSwitcher && (
         <Suspense fallback={null}>
@@ -2293,16 +2816,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       {/* Multi-Image Reward Lightbox Gallery */}
       {rewardGalleryModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4 backdrop-blur-xs"
           onClick={() => setRewardGalleryModal(null)}
         >
           <div
-            className="animate-pop-in relative w-full max-w-2xl rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-3"
+            className="animate-pop-in relative w-[92vw] sm:w-full max-w-2xl rounded-3xl bg-white p-4 sm:p-5 shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
                   {rewardGalleryModal.title}
                 </h3>
                 <p className="text-[11px] text-slate-500 font-mono-num">
@@ -2312,9 +2835,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setRewardGalleryModal(null)}
-                className="rounded-full bg-slate-100 p-2 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                aria-label="إغلاق"
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
 
@@ -2378,6 +2902,15 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {unseenUnlockedBadges.length > 0 && (
+        <Suspense fallback={null}>
+          <BadgeUnlockPopup
+            badges={unseenUnlockedBadges}
+            onClose={() => void handleCloseBadgePopup()}
+          />
+        </Suspense>
       )}
     </div>
   );

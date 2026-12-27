@@ -88,16 +88,16 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
   const isLimitReached = deviceAccounts.length >= MAX_DEVICE_ACCOUNTS;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" dir="rtl">
-      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4" dir="rtl">
+      <div className="animate-pop-in w-[92vw] sm:w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-3xl border border-slate-200 bg-white p-4 sm:p-6 shadow-2xl space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
               <ArrowLeftRight className="h-4 w-4" />
             </div>
-            <div>
-              <h3 className="text-base font-extrabold text-slate-900">تبديل الحسابات على هذا الجهاز</h3>
-              <p className="text-xs text-slate-500">
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">تبديل الحسابات على هذا الجهاز</h3>
+              <p className="text-[11px] sm:text-xs text-slate-500">
                 الحسابات المحفوظة ({deviceAccounts.length} / {MAX_DEVICE_ACCOUNTS}) — يمكنك حفظ حتى 5 حسابات والتبديل بينها فوراً دون حذف الحسابات السابقة
               </p>
             </div>
@@ -105,7 +105,7 @@ export const AccountSwitcherModal: React.FC<AccountSwitcherModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
             aria-label="إغلاق"
           >
             <X className="h-5 w-5" />

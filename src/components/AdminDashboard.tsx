@@ -111,6 +111,45 @@ const AccountSwitcherModal = lazy(() =>
 const TelegramReportsPanel = lazy(() =>
   import('./TelegramReportsPanel').then((m) => ({ default: m.TelegramReportsPanel }))
 );
+const KhatmahCongratsModal = lazy(() =>
+  import('./KhatmahCongratsModal').then((m) => ({ default: m.KhatmahCongratsModal }))
+);
+const AdminPeerChallengesPanel = lazy(() =>
+  import('./AdminPeerChallengesPanel').then((m) => ({ default: m.AdminPeerChallengesPanel }))
+);
+
+function renderListeningDot(summary?: {
+  status: 'red' | 'green' | 'blue';
+  completedListens: number;
+  requiredListens: number;
+  pendingWirdsCount: number;
+  labelAr: string;
+}) {
+  if (!summary || summary.pendingWirdsCount === 0) return null;
+  const colorClass =
+    summary.status === 'blue'
+      ? 'bg-blue-500 ring-blue-200'
+      : summary.status === 'green'
+      ? 'bg-emerald-500 ring-emerald-200'
+      : 'bg-rose-500 ring-rose-200';
+  const textClass =
+    summary.status === 'blue'
+      ? 'text-blue-700 bg-blue-50 border-blue-200'
+      : summary.status === 'green'
+      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+      : 'text-rose-700 bg-rose-50 border-rose-200';
+  return (
+    <span
+      title={summary.labelAr}
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold whitespace-nowrap ${textClass}`}
+    >
+      <span className={`h-2.5 w-2.5 rounded-full ring-2 shrink-0 ${colorClass}`} />
+      <span className="font-mono-num">
+        {summary.completedListens}/{summary.requiredListens}
+      </span>
+    </span>
+  );
+}
 
 function getClientAcademyDateCairo(): string {
   const shifted = new Date(Date.now() - 3 * 60 * 60 * 1000);
@@ -280,6 +319,20 @@ interface AdminOverviewData {
     created_at: string;
     last_login_at?: string | null;
     active_session_count?: number;
+    current_streak?: number;
+    best_streak?: number;
+    unlocked_badge_keys?: string[];
+    unlocked_badges_count?: number;
+    listening_summary?: {
+      status: 'red' | 'green' | 'blue';
+      completedListens: number;
+      requiredListens: number;
+      pendingWirdsCount: number;
+      blueCount: number;
+      greenCount: number;
+      redCount: number;
+      labelAr: string;
+    };
   }>;
   teachers: Array<{
     id: number;
@@ -654,6 +707,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [wirdNowMs, setWirdNowMs] = useState<number>(() => Date.now());
   const [quickAttLoadingId, setQuickAttLoadingId] = useState<number | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
+  const [khatmahModalStudent, setKhatmahModalStudent] = useState<{
+    id: number;
+    full_name: string;
+    unlocked_badge_keys?: string[];
+  } | null>(null);
 
   useEffect(() => {
     if (!selectedWirdStudent) return;
@@ -2317,6 +2375,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {/* 1. DASHBOARD OVERVIEW */}
               {section === 'dashboard' && (
                 <div className="space-y-6">
+                  {/* Active 1v1 Peer & Sibling Weekly Challenges Overview */}
+                  <Suspense fallback={null}>
+                    <AdminPeerChallengesPanel realtimeTick={realtimeTick} />
+                  </Suspense>
+
                   {/* Greeting & Calm Action Pills */}
                   <div className="el-card-hover flex flex-wrap items-center justify-between gap-4 rounded-[26px] border border-slate-100/90 border-r-4 border-r-[#00A8E8] bg-white p-5 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)]">
                     <div>
@@ -2962,6 +3025,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                         <span className="font-extrabold text-sm text-slate-900">
                                           {st.full_name}
                                         </span>
+                                        {renderListeningDot(st.listening_summary)}
+                                        {Number(st.current_streak || 0) > 0 && (
+                                          <span
+                                            title={`ملتزم منذ ${st.current_streak} حلقات متتالية`}
+                                            className="inline-flex items-center gap-0.5 rounded-full bg-orange-50 border border-orange-200 px-2 py-0.5 text-[10px] font-extrabold text-orange-700"
+                                          >
+                                            <span>🔥</span>
+                                            <span className="font-mono-num">{st.current_streak}</span>
+                                          </span>
+                                        )}
                                         {pendingCount > 0 && (
                                           <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
                                             {pendingCount} للتسميع
@@ -3062,6 +3135,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     >
                                       <BookOpen className="h-3.5 w-3.5" />
                                       الماضي والتسميع
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setKhatmahModalStudent({
+                                          id: st.id,
+                                          full_name: st.full_name,
+                                          unlocked_badge_keys: st.unlocked_badge_keys,
+                                        })
+                                      }
+                                      className="min-h-[38px] inline-flex items-center justify-center gap-1 rounded-xl bg-amber-50 border border-amber-200 px-3 text-xs font-extrabold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                    >
+                                      <Award className="h-3.5 w-3.5" />
+                                      تهنئة ختم
                                     </button>
                                     {isTeam && (
                                       <button
@@ -3165,6 +3252,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                           <span className="font-bold text-slate-900 group-hover:text-[#0096D6]">
                                             {st.full_name}
                                           </span>
+                                          {renderListeningDot(st.listening_summary)}
+                                          {Number(st.current_streak || 0) > 0 && (
+                                            <span
+                                              title={`ملتزم منذ ${st.current_streak} حلقات متتالية`}
+                                              className="inline-flex items-center gap-0.5 rounded-full bg-orange-50 border border-orange-200 px-2 py-0.5 text-[10px] font-extrabold text-orange-700"
+                                            >
+                                              <span>🔥</span>
+                                              <span className="font-mono-num">{st.current_streak}</span>
+                                            </span>
+                                          )}
                                           <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                                             <button
                                               type="button"
@@ -3303,6 +3400,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                         >
                                           <BookOpen className="h-3.5 w-3.5" />
                                           الماضي والتسميع
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setKhatmahModalStudent({
+                                              id: st.id,
+                                              full_name: st.full_name,
+                                              unlocked_badge_keys: st.unlocked_badge_keys,
+                                            })
+                                          }
+                                          title={`إرسال تهنئة ختم جزء / ختمة كاملة أو منح وسام للطالب ${st.full_name}`}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                        >
+                                          <Award className="h-3.5 w-3.5" />
+                                          تهنئة ختم
                                         </button>
                                         {isTeam && (
                                           <button
@@ -3772,6 +3884,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       isSheikh={isSheikh}
                       isTeam={isTeam}
                       aiEnabled={Boolean(data.settings.ai_enabled)}
+                      userKey={`${session.kind}_${session.role}_${session.user?.id ?? 'team'}`}
                       onActionsExecuted={loadOverview}
                     />
                   </Suspense>
@@ -5855,6 +5968,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                       />
                     </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        القارئ المعتمد (لمصحف الاستماع الصوتي)
+                      </label>
+                      <select
+                        value={settingsDraft.default_reciter_id || 'ar.husarymuallim'}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            default_reciter_id: e.target.value,
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                      >
+                        <option value="ar.husarymuallim">الشيخ محمود خليل الحصري (المعلم)</option>
+                        <option value="ar.husary">الشيخ محمود خليل الحصري (مرتل)</option>
+                        <option value="ar.minshawi">الشيخ محمد صديق المنشاوي (مرتل)</option>
+                        <option value="ar.abdulbasitmurattal">الشيخ عبد الباسط عبد الصمد (مرتل)</option>
+                        <option value="ar.alafasy">الشيخ مشاري راشد العفاسي</option>
+                        <option value="ar.mahermuaiqly">الشيخ ماهر المعيقلي</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        عدد مرات سماع اللوح الجديد (لغير الخاتم)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={settingsDraft.required_lawh_listens ?? 10}
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
+                          setSettingsDraft({
+                            ...settingsDraft,
+                            required_lawh_listens: Math.max(1, Math.min(100, Number(e.target.value) || 1)),
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-num"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        الماضي يُحسب تلقائياً: وجه واحد = 5 مرات · 2-5 صفحات = 3 مرات · أكثر من 5 صفحات = مرة واحدة · الإعادة = 5 مرات.
+                      </p>
+                    </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
                     <div>
@@ -6091,6 +6249,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-lg font-extrabold text-slate-900">{selectedWirdStudent.full_name}</h3>
+                  {renderListeningDot(selectedWirdStudent.listening_summary)}
+                  {Number(selectedWirdStudent.current_streak || 0) > 0 && (
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-orange-50 border border-orange-200 px-2.5 py-0.5 text-xs font-extrabold text-orange-700">
+                      <span>🔥</span>
+                      <span className="font-mono-num">{selectedWirdStudent.current_streak}</span>
+                      <span>حلقات</span>
+                    </span>
+                  )}
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
                       selectedWirdStudent.is_khatem
@@ -6108,6 +6274,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setKhatmahModalStudent({
+                      id: selectedWirdStudent.id,
+                      full_name: selectedWirdStudent.full_name,
+                      unlocked_badge_keys: selectedWirdStudent.unlocked_badge_keys,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-white shadow-2xs hover:bg-amber-600 cursor-pointer"
+                >
+                  <Award className="h-3.5 w-3.5" />
+                  إرسال تهنئة ختم جزء / ختمة كاملة
+                </button>
                 {!isTeacher &&
                   String(selectedWirdStudent.phone || '').replace(/[^\d]/g, '').length >= 10 &&
                   telegramStatus?.settings.effective_server_url && (
@@ -6950,6 +7130,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             open={showTourVideo}
             initialFocusRole={isTeam ? 'team' : 'sheikh_teacher'}
             onClose={() => setShowTourVideo(false)}
+          />
+        </Suspense>
+      )}
+      {khatmahModalStudent && (
+        <Suspense fallback={null}>
+          <KhatmahCongratsModal
+            student={khatmahModalStudent}
+            canAwardBadges={!isTeacher}
+            onClose={() => setKhatmahModalStudent(null)}
+            onSuccess={(msg) => {
+              showSuccess(msg);
+              void loadOverview();
+            }}
           />
         </Suspense>
       )}

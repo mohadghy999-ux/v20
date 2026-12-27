@@ -9,6 +9,7 @@ import {
   ImagePlus,
   Loader2,
   MessageCircle,
+  MessageSquarePlus,
   Mic,
   Pause,
   Play,
@@ -93,7 +94,70 @@ interface AIVoiceAssistantProps {
   isSheikh: boolean;
   isTeam: boolean;
   aiEnabled: boolean;
+  userKey?: string;
   onActionsExecuted?: () => Promise<void> | void;
+}
+
+const MAX_PERSISTED_MESSAGES = 60;
+
+function makeWelcomeMessage(isSheikh: boolean): ChatItem {
+  return {
+    id: 'welcome',
+    role: 'assistant',
+    text: isSheikh
+      ? 'أهلاً بكم فضيلة الشيخ! أنا المساعد الذكي الشامل (مثل ChatGPT في جميع الأسئلة العلمية والبرمجية والعامة) والمنفذ المباشر لأوامر المنصة، مع مكتبة تضم أكثر من 125 قارئاً من العالم وإمكانية قراءة كل آية بصوت شيخ أو تلاوة عشوائية على ذوقي.'
+      : 'أهلاً بك! أنا المساعد الذكي الشامل: اسألني في أي مجال كـ ChatGPT تماماً (علوم، برمجة، دراسة، ثقافة، وتفسير)، أو اطلب تلاوة أي سورة بأي قارئ في العالم، أو كل آية بصوت شيخ مختلف، أو قل لي «اقرأ لي حاجة على ذوقك»!',
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function getChatStorageKey(userKey?: string): string {
+  const safeKey = (userKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `omara_ai_chat_v1:${safeKey}`;
+}
+
+function loadPersistedMessages(storageKey: string, isSheikh: boolean): ChatItem[] {
+  if (typeof window === 'undefined') return [makeWelcomeMessage(isSheikh)];
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return [makeWelcomeMessage(isSheikh)];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return [makeWelcomeMessage(isSheikh)];
+    const cleaned = parsed
+      .filter((item): item is ChatItem => Boolean(item && typeof item.id === 'string' && (item.role === 'user' || item.role === 'assistant')))
+      .map((item) => ({
+        ...item,
+        streaming: false,
+        audioBase64: null,
+      }));
+    return cleaned.length > 0 ? cleaned.slice(-MAX_PERSISTED_MESSAGES) : [makeWelcomeMessage(isSheikh)];
+  } catch {
+    return [makeWelcomeMessage(isSheikh)];
+  }
+}
+
+function savePersistedMessages(storageKey: string, items: ChatItem[]): void {
+  if (typeof window === 'undefined') return;
+  const serializable = items
+    .filter((m) => !m.streaming)
+    .slice(-MAX_PERSISTED_MESSAGES)
+    .map((m) => ({
+      ...m,
+      streaming: false,
+      audioBase64: null,
+      retryPrompt: undefined,
+    }));
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(serializable));
+  } catch {
+    // Fallback without image thumbnails if storage quota is full
+    try {
+      const compact = serializable.map((m) => ({ ...m, imageDataUrl: null }));
+      window.localStorage.setItem(storageKey, JSON.stringify(compact));
+    } catch {
+      // Ignore unavailable storage
+    }
+  }
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -177,18 +241,14 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   isSheikh,
   isTeam,
   aiEnabled,
+  userKey,
   onActionsExecuted,
 }) => {
-  const [messages, setMessages] = useState<ChatItem[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: isSheikh
-        ? 'أهلاً بكم فضيلة الشيخ! أنا المساعد الذكي الشامل (مثل ChatGPT في جميع الأسئلة العلمية والبرمجية والعامة) والمنفذ المباشر لأوامر المنصة، مع مكتبة تضم أكثر من 125 قارئاً من العالم وإمكانية قراءة كل آية بصوت شيخ أو تلاوة عشوائية على ذوقي.'
-        : 'أهلاً بك! أنا المساعد الذكي الشامل: اسألني في أي مجال كـ ChatGPT تماماً (علوم، برمجة، دراسة، ثقافة، وتفسير)، أو اطلب تلاوة أي سورة بأي قارئ في العالم، أو كل آية بصوت شيخ مختلف، أو قل لي «اقرأ لي حاجة على ذوقك»!',
-      createdAt: new Date().toISOString(),
-    },
-  ]);
+  const storageKey = getChatStorageKey(userKey || (isSheikh ? 'sheikh' : isTeam ? 'team' : 'student'));
+  const loadedStorageKeyRef = useRef<string>(storageKey);
+  const [messages, setMessages] = useState<ChatItem[]>(() =>
+    loadPersistedMessages(storageKey, isSheikh)
+  );
   const [prompt, setPrompt] = useState('');
   const [pendingImage, setPendingImage] = useState<PendingImageAttachment | null>(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
@@ -234,6 +294,21 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   useEffect(() => {
     pendingImageRef.current = pendingImage;
   }, [pendingImage]);
+
+  // Reload saved conversation if the logged-in account changes
+  useEffect(() => {
+    if (loadedStorageKeyRef.current !== storageKey) {
+      loadedStorageKeyRef.current = storageKey;
+      setMessages(loadPersistedMessages(storageKey, isSheikh));
+    }
+  }, [storageKey, isSheikh]);
+
+  // Automatically persist messages per user whenever conversation updates
+  useEffect(() => {
+    if (loadedStorageKeyRef.current !== storageKey) return;
+    if (messages.some((m) => m.streaming)) return;
+    savePersistedMessages(storageKey, messages);
+  }, [messages, storageKey]);
 
   useEffect(() => {
     const latest = messages[messages.length - 1];
@@ -1050,7 +1125,13 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     stopRecitationPlayback();
     setLocalError(null);
     setPendingImage(null);
-    setMessages((prev) => prev.slice(0, 1));
+    const fresh = [makeWelcomeMessage(isSheikh)];
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch {
+      // Ignore storage failure
+    }
+    setMessages(fresh);
     if (!fromRemote) {
       emitAiSync({ type: 'clear_chat' });
     }
@@ -1784,7 +1865,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         ];
 
   return (
-    <div className="w-full max-w-full overflow-x-hidden rounded-3xl border border-slate-100 bg-white p-4 sm:p-6 shadow-[0_10px_34px_-12px_rgba(15,23,42,0.08)] space-y-4">
+    <div className="w-full max-w-full overflow-x-hidden flex flex-col h-[calc(100dvh-11.5rem)] min-h-[420px] lg:h-auto lg:min-h-0 rounded-3xl border border-slate-100 bg-white p-3 sm:p-6 shadow-[0_10px_34px_-12px_rgba(15,23,42,0.08)] gap-2.5 sm:gap-4">
       {/* Hidden file inputs for image attach & native camera fallback */}
       <input
         ref={fileInputRef}
@@ -1803,25 +1884,25 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       />
 
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#E1F4FD] text-[#0096D6]">
-            <Bot className="h-6 w-6" />
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 sm:gap-3 border-b border-slate-100 pb-2.5 sm:pb-4">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="flex h-9 w-9 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-2xl bg-[#E1F4FD] text-[#0096D6]">
+            <Bot className="h-5 w-5 sm:h-6 sm:w-6" />
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
-                المساعد الصوتي الذكي {isSheikh ? '(تحت أمر الشيخ الكامل)' : ''}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <h3 className="text-sm sm:text-lg font-extrabold text-slate-900 truncate">
+                المساعد الذكي {isSheikh ? '(تحت أمر الشيخ)' : ''}
               </h3>
               <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                className={`rounded-full px-2 py-0.5 text-[10px] sm:text-[11px] font-bold shrink-0 ${
                   aiEnabled || isSheikh ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
                 }`}
               >
-                {aiEnabled || isSheikh ? 'مُفعّل وجاهز' : 'معطّل'}
+                {aiEnabled || isSheikh ? 'جاهز' : 'معطّل'}
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="hidden sm:block text-xs text-slate-500 mt-0.5">
               {isSheikh
                 ? 'اسألني عن أي شيء في العالم مثل ChatGPT، أو تحكم في المنصة، أو اطلب أي سورة بأي قارئ أو كل آية بشيخ.'
                 : isTeam
@@ -1831,17 +1912,17 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           </div>
         </div>
 
-        <div className="flex max-w-full flex-wrap items-center gap-2">
-          {messages.length > 1 && (
-            <button
-              type="button"
-              data-sync-self-managed="true"
-              onClick={() => handleClearChat(false)}
-              className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-            >
-              مسح المحادثة
-            </button>
-          )}
+        <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            data-sync-self-managed="true"
+            onClick={() => handleClearChat(false)}
+            className="el-btn-press inline-flex items-center gap-1 sm:gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-extrabold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap min-h-[34px] cursor-pointer"
+            title="بدء محادثة جديدة وحذف الرسائل السابقة"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            محادثة جديدة
+          </button>
           <button
             type="button"
             data-sync-self-managed="true"
@@ -1851,27 +1932,29 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               setAutoSpeak(next);
               emitAiSync({ type: 'auto_speak', enabled: next });
             }}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+            className={`inline-flex items-center gap-1 sm:gap-1.5 rounded-full px-2.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold transition whitespace-nowrap min-h-[34px] cursor-pointer ${
               autoSpeak ? 'bg-sky-50 text-[#0086BA] border border-sky-200' : 'bg-slate-100 text-slate-600'
             }`}
+            title={autoSpeak ? 'الرد الصوتي التلقائي: مُفعّل' : 'الرد الصوتي التلقائي: صامت'}
           >
             {autoSpeak ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-            {autoSpeak ? 'الرد الصوتي التلقائي: مُفعّل' : 'الرد الصوتي التلقائي: صامت'}
+            <span className="sm:hidden">{autoSpeak ? 'صوتي' : 'صامت'}</span>
+            <span className="hidden sm:inline">{autoSpeak ? 'الرد الصوتي التلقائي: مُفعّل' : 'الرد الصوتي التلقائي: صامت'}</span>
           </button>
         </div>
       </div>
 
       {isDisabledForUser && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-900">
+        <div className="shrink-0 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900">
           المساعد الذكي معطّل حالياً من إعدادات المنصة. يمكن للشيخ المالك استخدامه دائماً أو إعادة تفعيله للطلاب والمعلمين.
         </div>
       )}
 
       {/* Quick Commands */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 ml-1">
+      <div className="shrink-0 no-scrollbar flex items-center gap-1.5 overflow-x-auto sm:flex-wrap py-0.5">
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-slate-400 ml-1">
           <Sparkles className="h-3.5 w-3.5 text-[#0096D6]" />
-          أوامر سريعة:
+          <span className="hidden sm:inline">أوامر سريعة:</span>
         </span>
         {quickCommands.map((cmd) => (
           <button
@@ -1883,7 +1966,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               setPrompt(cmd);
               emitAiSync({ type: 'prompt_set', prompt: cmd });
             }}
-            className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#00A8E8] hover:bg-sky-50 disabled:opacity-50 cursor-pointer"
+            className="shrink-0 whitespace-nowrap rounded-xl border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#00A8E8] hover:bg-sky-50 disabled:opacity-50 cursor-pointer"
           >
             {cmd}
           </button>
@@ -1891,20 +1974,20 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       </div>
 
       {localError && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-800">
+        <div className="shrink-0 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-800">
           {localError}
         </div>
       )}
 
       {/* Conversation Thread */}
-      <div className="max-h-96 overflow-y-auto space-y-3 rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4">
+      <div className="flex-1 min-h-0 overflow-y-auto lg:max-h-96 space-y-3 rounded-2xl border border-slate-100 bg-[#F8FAFC] p-3 sm:p-4">
         {messages.map((m) => (
           <div
             key={m.id}
             className={`flex flex-col ${m.role === 'user' ? 'items-start' : 'items-end'}`}
           >
             <div
-              className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed shadow-2xs ${
+              className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 text-[15px] sm:text-sm leading-relaxed shadow-2xs break-words ${
                 m.role === 'user'
                   ? m.failed
                     ? 'bg-rose-600 text-white'
@@ -2221,18 +2304,18 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
 
       {/* Pending Image Attachment Preview */}
       {pendingImage && (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 px-3 py-2">
+        <div className="shrink-0 flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 px-3 py-2">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src={pendingImage.previewDataUrl}
               alt="معاينة الصورة المرفقة"
-              className="h-14 w-14 rounded-xl border border-sky-200 object-cover bg-white shrink-0"
+              className="h-12 w-12 sm:h-14 sm:w-14 rounded-xl border border-sky-200 object-cover bg-white shrink-0"
             />
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-900 truncate">
                 صورة جاهزة للإرسال مع الرسالة
               </div>
-              <div className="text-[11px] text-slate-500">
+              <div className="hidden sm:block text-[11px] text-slate-500">
                 يمكنك كتابة سؤالك أو إرسال الصورة مباشرة أو التسجيل الصوتي معها.
               </div>
             </div>
@@ -2250,14 +2333,14 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
 
       {/* Remote Peer Voice Recording Banner */}
       {remoteRecording && !recording && (
-        <div className="flex items-center gap-2.5 rounded-2xl border border-sky-300 bg-sky-50 px-4 py-2 text-xs font-extrabold text-sky-800">
+        <div className="shrink-0 flex items-center gap-2.5 rounded-2xl border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-extrabold text-sky-800">
           <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-ping shrink-0" />
           <span>يتم الآن التحدث صوتياً من الجهاز المتصل الآخر — سيصل السؤال والرد على الجهازين معاً...</span>
         </div>
       )}
 
       {/* Input, Image, Camera & Voice Bar */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="shrink-0 flex flex-wrap items-center gap-2 pt-0.5">
         {recording ? (
           <div className="flex flex-1 items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-50 px-4 py-2.5">
             <div className="flex items-center gap-2.5 text-rose-700">
@@ -2301,17 +2384,17 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               disabled={sending || isDisabledForUser}
               onClick={startVoiceRecording}
               title="اضغط للتحدث بالصوت"
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-[#00A8E8] px-3.5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-2xl bg-[#00A8E8] px-3 sm:px-3.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Mic className="h-4 w-4" />
-              تحدث صوتياً
+              <span className="hidden sm:inline">تحدث صوتياً</span>
             </button>
             <button
               type="button"
               disabled={sending || isDisabledForUser}
               onClick={() => startLiveCamera(cameraFacingMode)}
               title="التقاط صورة بالكاميرا وإرسالها للمساعد الذكي"
-              className="inline-flex items-center gap-1.5 rounded-2xl border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs font-bold text-[#0086BA] hover:bg-sky-100 disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex h-11 w-11 sm:w-auto items-center justify-center gap-1.5 rounded-2xl border border-sky-200 bg-sky-50 sm:px-3 text-xs font-bold text-[#0086BA] hover:bg-sky-100 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Camera className="h-4 w-4" />
               <span className="hidden sm:inline">تصوير</span>
@@ -2321,7 +2404,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               disabled={sending || isDisabledForUser}
               onClick={() => fileInputRef.current?.click()}
               title="إرفاق صورة من الجهاز"
-              className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex h-11 w-11 sm:w-auto items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 sm:px-3 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <ImagePlus className="h-4 w-4" />
               <span className="hidden sm:inline">إرفاق صورة</span>
@@ -2333,24 +2416,24 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                 isDisabledForUser
                   ? 'المساعد الذكي معطّل حالياً من إدارة المنصة'
                   : isSheikh
-                  ? 'اسأل في أي مجال مثل ChatGPT، أو اطلب تلاوة أي سورة/قارئ، أو نفّذ أوامر المنصة...'
+                  ? 'اكتب طلبك أو سؤالك للشيخ...'
                   : pendingImage
-                  ? 'اكتب سؤالك حول الصورة أو اضغط إرسال مباشرة...'
-                  : 'اسأل أي سؤال مثل ChatGPT، أو اطلب تلاوة بأي شيخ أو «على ذوقك»...'
+                  ? 'اكتب سؤالك حول الصورة...'
+                  : 'اكتب سؤالك هنا...'
               }
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               disabled={sending || isDisabledForUser}
-              className="flex-1 min-w-0 sm:min-w-[180px] max-w-full rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none disabled:opacity-60"
+              className="flex-1 min-w-0 sm:min-w-[180px] h-11 max-w-full rounded-2xl border border-slate-200 bg-[#F8FAFC] px-3.5 sm:px-4 text-sm focus:border-[#00A8E8] focus:bg-white focus:outline-none disabled:opacity-60"
             />
             <button
               type="submit"
               data-sync-self-managed="true"
               disabled={sending || isDisabledForUser || (!prompt.trim() && !pendingImage)}
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-2xl bg-emerald-700 px-3.5 sm:px-4 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Send className="h-4 w-4" />
-              إرسال
+              <span className="hidden sm:inline">إرسال</span>
             </button>
           </form>
         )}
@@ -2358,8 +2441,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
 
       {/* Live Camera Capture Modal */}
       {cameraOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-4 text-white shadow-2xl space-y-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+          <div className="animate-pop-in w-[92vw] sm:w-full max-w-lg rounded-3xl border border-slate-700 bg-slate-900 p-4 text-white shadow-2xl space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-bold">
                 <Camera className="h-4 w-4 text-sky-400" />
@@ -2368,7 +2451,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               <button
                 type="button"
                 onClick={handleCloseCamera}
-                className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white cursor-pointer"
+                aria-label="إغلاق"
               >
                 <X className="h-5 w-5" />
               </button>
